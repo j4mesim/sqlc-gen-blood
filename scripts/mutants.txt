@@ -1,0 +1,48 @@
+# One deliberate bug per line: file, text to replace (its first occurrence), replacement, what the bug does. Tab-separated.
+plugin/helpers.blood	if row.len() != width { fail .Decode }	 	rows of the wrong width are accepted
+plugin/helpers.blood	if rows.len() > 1 { fail .Decode }	 	`:one` takes one of several rows
+plugin/helpers.blood	catch { _ => fail .NotFound }	catch { _ => fail .Internal }	no row is not `NotFound`
+plugin/helpers.blood	.Bool(b) => .Text(if b { "true" }	.Bool(b) => .Text(if !b { "true" }	booleans are sent inverted
+plugin/helpers.blood	.Int(i) => .Text("$i"),	.Int(i) => .Int(i),	integers are sent as bigint
+plugin/helpers.blood	if f != f { "NaN" }	if f == f { "NaN" }	numbers are sent as NaN
+plugin/helpers.blood	if f > 0.0 { "Infinity" } else { "-Infinity" }	if f < 0.0 { "Infinity" } else { "-Infinity" }	infinities swap signs
+plugin/helpers.blood	if i > 0 { out.push(",") }	 	array items run together
+plugin/helpers.blood	.replace("\\", "\\\\")	 	array items lose backslashes
+plugin/helpers.blood	.replace("\"", "\\\"")	 	quotes end an array item
+plugin/helpers.blood	"\"\\\\x${std.enc.hex_str	"\"${std.enc.hex_str	byte arrays go without \x
+plugin/helpers.blood	if !quoted && bytes[at] == '{' { fail .Decode }	 	a matrix is read as a list
+plugin/helpers.blood	if bytes[at] == '\\' { at += 1 }	 	escapes in arrays are kept
+plugin/helpers.blood	!quoted && own == "NULL"	own == "NULL"	the text NULL in an array becomes null
+plugin/helpers.blood	!quoted && own == "NULL"	false	a null in an array is read as the text NULL
+plugin/helpers.blood	.Bool => .Bool(text == "t")	.Bool => .Bool(text == "true")	arrays of booleans read as false
+plugin/write.blood	at += width	at += 1	a column after an embedded table is misplaced
+plugin/write.blood	"row.vals[at + $at]"	"row.vals[$at]"	an embedded table is read from the first column
+plugin/write.blood	if q.writes { ".Returning" } else { ".Query" }	".Query"	writes pass as reads
+plugin/write.blood	if q.writes { ".Returning" } else { ".Query" }	".Returning"	reads pass as writes
+plugin/write.blood	if name == "sql" || name == "std" { "${name}_" } else { escaped(name) }	escaped(name)	a parameter hides the `sql` namespace
+plugin/write.blood	if f.optional { "std.Option<$one>" } else { one }	one	null columns lose their Option
+plugin/write.blood	if f.list { "std.Vec<${f.scalar.name}>" } else { f.scalar.name.clone() }	f.scalar.name.clone()	arrays lose their Vec
+plugin/write.blood	while text.contains("\"$marks") { marks.push("#") }	 	SQL can end its own literal
+plugin/write.blood	.replace("$$", "$$$$")	 	an enum value can interpolate
+plugin/write.blood	"        .${escaped(v.name)} => ${literal(v.text)},\n"	"        .${escaped(v.name)} => ${literal(v.name)},\n"	enums are written by their Blood name
+plugin/naming.blood	if keyword == name { return "r#$name" }	 	keywords go unescaped
+plugin/naming.blood	candidate = "${name}_$n"	candidate = "${name}_2"	three equal names collide
+plugin/naming.blood	!std.text.is_ascii_upper(before) || starts_word	!std.text.is_ascii_upper(before)	GetURLByID becomes get_urlby_id
+plugin/plan.blood	optional: !c.not_null	optional: c.not_null	nullability is inverted
+plugin/plan.blood	if c.array_dims > 1 {	if c.array_dims > 9 {	two-dimensional columns are accepted
+plugin/plan.blood	if c.is_sqlc_slice {	if false {	sqlc.slice is accepted
+plugin/plan.blood	got.not_null == own.not_null && 	 	an outer join reuses the table's struct
+plugin/plan.blood	from == table && got.name == own.name && got.original_name == own.name	from == table	columns in another order reuse the table's struct
+plugin/plan.blood	if queries.any({ q => query_uses(q, name) }) || tables.any({ t => record_uses(t, name) })	if queries.any({ q => query_uses(q, name) })	an enum only a table uses is left out
+plugin/plan.blood	if o.column != "" && o.column == "$table.$column"	if false	column overrides are ignored
+plugin/plan.blood	o.db_type == db_type.name || 	 	type overrides are ignored
+plugin/plan.blood	if schema == catalog.default_schema || schema == "" { type_name(name) } else { type_name("${schema}_$name") }	type_name(name)	tables of two schemas share a name
+plugin/plan.blood	if !seen.insert(name.clone()) {	if false {	two functions get one name
+plugin/plan.blood	if names[i] == "" {	if false {	an enum value of only symbols gets no name
+plugin/postgres.blood	"int4" | "int" | "integer" | "serial" | "serial4" => .Some(Scalar { name: "i32"	"int4" | "int" | "integer" | "serial" | "serial4" => .Some(Scalar { name: "i16"	integers are read as i16
+plugin/postgres.blood	name: "f32"	name: "i32"	reals are read as integers
+plugin/options.blood	@std.Json(deny_unknown_fields)	 	misspelled options are ignored
+plugin/options.blood	(o.db_type == "") == (o.column == "")	false	an override may name nothing
+plugin/statement.blood	"with" => words.any { w => w == "insert" || w == "update"	"with" => words.any { w => w == "insert"	an update behind `with` passes as a read
+plugin/statement.blood	if at_pair(bytes, at, '/', '*') { depth += 1; at += 2 }	if false { depth += 1; at += 2 }	nested comments end early
+plugin/statement.blood	if byte == '\'' || byte == '"' {	if byte == '\'' {	quoted names count as words

@@ -1,0 +1,17 @@
+version: "2"
+plugins:
+  - name: blood
+    process:
+      cmd: ../target/sqlc-gen-blood
+sql:
+  - engine: postgresql
+    schema: schema.sql
+    queries: queries
+    codegen:
+      - plugin: blood
+        out: generated
+        options:
+          namespace: library.queries
+          overrides:
+            - db_type: uuid
+              blood_type: library.Uuid

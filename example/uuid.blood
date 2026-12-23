@@ -1,0 +1,27 @@
+/// A type of your own for a column: `sqlc.yaml` maps `uuid` to it, and the generated code calls these two conversions.
+namespace library
+
+@derive(Eq, Show)
+pub struct Uuid { priv text: str }
+
+/// `None` unless `text` is a UUID as PostgreSQL writes one.
+pub fn Uuid.parse(text: str) -> Option<Uuid> {
+    if text.len() != 36 { return .None }
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (byte == '-') || (!dash && !std.enc.is_lower_hex_byte(byte)) { return .None }
+    }
+    .Some(Uuid { text: text.clone() })
+}
+
+impl sql.ToVal for Uuid {
+    fn to_val(v: Uuid) -> sql.Val fails { sql.Error } { .Text(v.text.clone()) }
+}
+
+impl sql.FromVal for Uuid {
+    fn from_val(v: sql.Val) -> Uuid fails { sql.Error } {
+        let .Text(text) = v else { fail .Decode }
+        Uuid.parse(text) ?? fail .Decode
+    }
+}

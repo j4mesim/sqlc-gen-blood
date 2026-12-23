@@ -1,0 +1,39 @@
+/// The `options:` block of the plugin's entry in `sqlc.yaml`.
+namespace sqlc_gen_blood
+
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct Options {
+    @std.Json(rename: "namespace") pub output: str,
+    @std.Json(default) pub overrides: Vec<Override>,
+}
+
+/// Replaces the Blood type of every column of `db_type`, or of one `column` (`table.column`).
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct Override {
+    @std.Json(default) pub db_type: str,
+    @std.Json(default) pub column: str,
+    pub blood_type: str,
+}
+
+pub fn Options.parse(json: [u8]) -> Options fails { Refusal } {
+    if json.len() == 0 { fail Refusal { why: "options are missing; set at least `namespace`" } }
+    let options = try { std.json.decode_bytes<Options>(json)? } catch {
+        bad => fail Refusal { why: "bad options: ${bad.format()}" }
+    }
+    for segment in options.output.split(".") {
+        if !is_ident(segment) {
+            fail Refusal { why: "option `namespace` is \"${options.output}\"; expected something like \"shop.queries\"" }
+        }
+    }
+    for o in options.overrides {
+        if (o.db_type == "") == (o.column == "") {
+            fail Refusal { why: "the override to `${o.blood_type}` needs exactly one of `db_type` and `column`" }
+        }
+        for segment in o.blood_type.split(".") {
+            if !is_ident(segment) { fail Refusal { why: "override `blood_type` is \"${o.blood_type}\"; expected a type's full name" } }
+        }
+    }
+    options
+}

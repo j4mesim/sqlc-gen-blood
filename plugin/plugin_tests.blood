@@ -1,0 +1,142 @@
+/// What `example/` can't show: refusals, odd names and the statement classifier.
+namespace sqlc_gen_blood
+
+priv const OPTIONS: str = "{\"namespace\": \"shop.queries\"}"
+
+priv fn id(name: str) -> Option<plugin.Identifier> { .Some(plugin.Identifier { name: name.clone() }) }
+
+priv fn column(name: str, db_type: str) -> plugin.Column {
+    plugin.Column { name: name.clone(), original_name: name.clone(), not_null: true, r#type: id(db_type) }
+}
+
+priv fn query(name: str, cmd: str, move columns: Vec<plugin.Column>) -> plugin.Query {
+    plugin.Query { name: name.clone(), cmd: cmd.clone(), text: "select 1", filename: "q.sql", columns }
+}
+
+priv fn request(options: str, move queries: Vec<plugin.Query>, move tables: Vec<plugin.Table>, move enums: Vec<plugin.Enum>) -> plugin.GenerateRequest {
+    plugin.GenerateRequest {
+        settings: .Some(plugin.Settings { engine: "postgresql" }),
+        catalog: .Some(plugin.Catalog {
+            default_schema: "public",
+            schemas: [plugin.Schema { name: "public", tables, enums }],
+        }),
+        queries,
+        plugin_options: std.bytes.of_str(options),
+    }
+}
+
+/// Why `request` was refused, or `""` when it wasn't.
+priv fn refusal(request: plugin.GenerateRequest) -> str {
+    match (try generate(request)) { .Ok(_) => "", .Err(refused) => refused.why.clone() }
+}
+
+priv fn refusal_of(q: plugin.Query) -> str { refusal(request(OPTIONS, [q.clone()], [], [])) }
+
+test "a query it can't support is refused by name" {
+    assert refusal_of(query("Copy", ":copyfrom", [])).contains("query Copy (q.sql) is `:copyfrom`")
+    assert refusal_of(query("Nothing", ":one", [])).contains("returns no columns")
+    assert refusal_of(query("Search", ":many", [column("document", "tsvector")])).contains("db_type: tsvector")
+    assert refusal_of(query("Matrix", ":one", [plugin.Column { is_array: true, array_dims: 2, ..column("m", "int4") }])).contains("2 array dimensions")
+    assert refusal_of(query("Slice", ":one", [plugin.Column { is_sqlc_slice: true, ..column("ids", "int4") }])).contains("sqlc.slice")
+    assert refusal_of(query("Fine", ":one", [column("n", "int4")])) == ""
+}
+
+test "a database it doesn't know is refused" {
+    let mysql = plugin.GenerateRequest { settings: .Some(plugin.Settings { engine: "mysql" }), ..request(OPTIONS, [], [], []) }
+    assert refusal(mysql).contains("engine \"mysql\"")
+}
+
+test "options that are missing, misspelled or half filled in are refused" {
+    assert refusal(request("", [], [], [])).contains("namespace")
+    assert refusal(request("{}", [], [], [])).contains("namespace")
+    assert refusal(request("{\"namespace\": \"shop queries\"}", [], [], [])).contains("shop queries")
+    assert refusal(request("{\"namespace\": \"shop\", \"overide\": []}", [], [], [])).contains("overide")
+    assert refusal(request("{\"namespace\": \"shop\", \"overrides\": [{\"blood_type\": \"a.B\"}]}", [], [], [])).contains("exactly one")
+    assert refusal(request("{\"namespace\": \"shop\", \"overrides\": [{\"db_type\": \"uuid\", \"blood_type\": \"a B\"}]}", [], [], [])).contains("a B")
+}
+
+test "two declarations with one name are refused" {
+    let twice = request(OPTIONS, [query("GetOne", ":exec", []), query("get_one", ":exec", [])], [], [])
+    assert refusal(twice).contains("`get_one`")
+}
+
+test "a column override beats a type override, and only touches its own column" {
+    let options = "{\"namespace\": \"shop\", \"overrides\": [{\"db_type\": \"text\", \"blood_type\": \"a.Text\"}, {\"column\": \"item.name\", \"blood_type\": \"a.Name\"}]}"
+    let name = plugin.Column { table: id("item"), ..column("name", "text") }
+    let files = generate(request(options, [query("Get", ":one", [name, column("other", "text")])], [], []))?
+    let text = std.text.from_utf8_lossy(files[0].contents.view_of())
+    assert text.contains("pub name: a.Name,")
+    assert text.contains("pub other: a.Text,")
+}
+
+/// The type that a query returning `columns` gives back.
+priv fn returned(move columns: Vec<plugin.Column>, table: plugin.Table) -> str fails { Refusal } {
+    let plan = Plan.of(request(OPTIONS, [query("Get", ":one", columns)], [table.clone()], []), Options.parse(std.bytes.of_str(OPTIONS).view_of())?)?
+    match plan.queries[0].returned { .Row { record, .. } => record.clone(), _ => "" }
+}
+
+test "a row is the table's own struct only when every column matches" {
+    let name = plugin.Column { table: id("item"), ..column("name", "text") }
+    let note = plugin.Column { table: id("item"), not_null: false, ..column("note", "text") }
+    let item = plugin.Table { rel: id("item"), columns: [column("name", "text"), plugin.Column { not_null: false, ..column("note", "text") }] }
+    let pair = plugin.Table { rel: id("item"), columns: [column("a", "text"), column("b", "text")] }
+    let a = plugin.Column { table: id("item"), ..column("a", "text") }
+    let b = plugin.Column { table: id("item"), ..column("b", "text") }
+    assert returned([a.clone(), b.clone()], pair)? == "Item"
+    assert returned([b, a], pair)? == "GetRow"
+    assert returned([name.clone(), note.clone()], item)? == "Item"
+    assert returned([note.clone(), name.clone()], item)? == "GetRow"
+    // What the table's side of an outer join looks like.
+    assert returned([plugin.Column { not_null: false, ..name.clone() }, note.clone()], item)? == "GetRow"
+    assert returned([plugin.Column { table: id("other"), ..name.clone() }, note.clone()], item)? == "GetRow"
+}
+
+test "an enum is written out when only a table that is returned uses it" {
+    let mood = plugin.Column { table: id("item"), ..column("mood", "mood") }
+    let item = plugin.Table { rel: id("item"), columns: [column("mood", "mood"), column("name", "text")] }
+    let get = query("Get", ":one", [mood, plugin.Column { table: id("item"), ..column("name", "text") }])
+    let good = plugin.Enum { name: "mood", vals: ["ok", "so-so"] }
+    let files = generate(request(OPTIONS, [get.clone()], [item.clone()], [good]))?
+    let models = std.text.from_utf8_lossy(files[1].contents.view_of())
+    assert models.contains("pub enum Mood {\n    Ok,\n    SoSo,\n}")
+    let nameless = plugin.Enum { name: "mood", vals: ["ok", "?!"] }
+    assert refusal(request(OPTIONS, [get], [item], [nameless])).contains("the value \"?!\"")
+}
+
+test "a type outside the default schema carries its schema's name" {
+    let catalog = plugin.Catalog { default_schema: "public" }
+    assert catalog_type(catalog, "public", "item") == "Item"
+    assert catalog_type(catalog, "", "item") == "Item"
+    assert catalog_type(catalog, "archive", "item") == "ArchiveItem"
+}
+
+test "names become Blood names" {
+    assert value_name("GetURLByID") == "get_url_by_id"
+    assert value_name("UpdatePublicJWK") == "update_public_jwk"
+    assert value_name("already_snake") == "already_snake"
+    assert type_name("non-fiction") == "NonFiction"
+    assert type_name("2d") == "_2d"
+    assert escaped("match") == "r#match"
+    assert escaped("matches") == "matches"
+    assert distinct(["id", "id", "id_2", "id"]) == ["id", "id_3", "id_2", "id_4"]
+}
+
+test "columns without a usable name are numbered" {
+    assert field_names([column("?column?", "int4"), column("", "int4"), column("first name", "text")], "column") == ["column_1", "column_2", "first_name"]
+}
+
+test "reads and writes are told apart by the statement, not by what its strings say" {
+    assert !writes("select 1")
+    assert !writes("-- insert\n/* delete /* nested */ update */ SELECT 'insert'")
+    assert !writes("with a as (select 'delete', \"update\" from t) select * from a")
+    assert writes("insert into t values (1)")
+    assert writes("WITH a AS (DELETE FROM t RETURNING *) SELECT * FROM a")
+    assert writes("with a as (select 'it''s') update t set n = 1")
+    assert writes("")
+}
+
+test "SQL and enum values survive as string literals" {
+    assert raw_literal("select \"a\"") == "r#\"select \"a\"\"#"
+    assert raw_literal("select \"#") == "r##\"select \"#\"##"
+    assert literal("a\"b\\c$$d\n") == "\"a\\\"b\\\\c$$$$d\\n\""
+}
