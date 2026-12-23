@@ -128,3 +128,7 @@ bash scripts/setup.sh                    # installs the pinned Blood and sqlc
 bash scripts/build-and-test.sh           # builds, then runs every example query, on PostgreSQL, MySQL and SQLite
 bash scripts/build-and-test.sh mutants   # checks that the tests notice each bug in scripts/mutants.txt
 ```
+
+## Licence
+
+[MIT](LICENSE). `plugin/proto/codegen.proto` is copied from sqlc, under [sqlc's MIT licence](plugin/proto/LICENSE).
