@@ -68,7 +68,9 @@ mutants)
 	missed=0
 	total=0
 	# One copy of the working tree, without what git ignores. It is reused, so each bug only recompiles what it touches.
-	git -C "$root" ls-files -z --cached --others --exclude-standard | (cd "$root" && xargs -0 cp --parents -t "$copy")
+	# Copying it again undoes a bug and what the bug generated.
+	reset_copy() { git -C "$root" ls-files -z --cached --others --exclude-standard | (cd "$root" && xargs -0 cp --parents -t "$copy"); }
+	reset_copy
 	# Without a bug the copy has to pass, or every bug below would look caught.
 	if ! { build "$copy" && each_example "$copy" sqlc generate && run_tests "$copy"; } >"$copy/none.log" 2>&1; then
 		echo "the tests fail before any bug is added" >&2
@@ -97,7 +99,7 @@ mutants)
 		else
 			echo "caught  $why"
 		fi
-		cp "$root/$file" "$target"
+		reset_copy
 	done <"$root/scripts/mutants.txt"
 	echo "$((total - missed)) of $total caught; logs in $copy"
 	[[ $missed == 0 ]]
