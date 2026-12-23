@@ -77,7 +77,7 @@ pub fn select_titles_rated(ratings: std.Vec<f64>) -> std.Vec<str> needs { sql.Db
 @derive(Eq, Show)
 pub struct SearchEntriesParams {
     pub min_price: f64,
-    pub entryIds: std.Vec<i64>,
+    pub entry_ids: std.Vec<i64>,
     pub except_title: str,
     pub moods: std.Vec<journal.Mood>,
     pub max_rows: i64,
@@ -85,7 +85,7 @@ pub struct SearchEntriesParams {
 
 priv const SQLC_SEARCH_ENTRIES: str = r#"select id from entry
 where price >= ?1
-  and (id in (/*SLICE:entryIds*/?) or writer_id in (/*SLICE:entryIds*/?))
+  and (id in (/*SLICE:entry-ids*/?) or writer_id in (/*SLICE:entry-ids*/?))
   and title <> ?3
   and mood in (/*SLICE:moods*/?)
 order by id
@@ -101,7 +101,7 @@ pub fn search_entries(params: SearchEntriesParams) -> std.Vec<i64> needs { sql.D
         .Null,
         sql.ToVal.to_val(params.max_rows)?,
     ]
-    sqlc_slice(mut sqlc_text, "/*SLICE:entryIds*/?", params.entryIds, mut sqlc_values)?
+    sqlc_slice(mut sqlc_text, "/*SLICE:entry-ids*/?", params.entry_ids, mut sqlc_values)?
     sqlc_slice(mut sqlc_text, "/*SLICE:moods*/?", params.moods, mut sqlc_values)?
     [sql.FromVal.from_val(row.vals[0])? for row in sqlc_rows(.Query, sqlc_text, sqlc_values.view_of(), 0, 1)?]
 }

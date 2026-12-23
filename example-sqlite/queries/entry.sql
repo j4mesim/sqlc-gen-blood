@@ -19,7 +19,7 @@ select title from entry where rating in (sqlc.slice('ratings')) order by id;
 -- name: SearchEntries :many
 select id from entry
 where price >= @min_price
-  and (id in (sqlc.slice('entryIds')) or writer_id in (sqlc.slice('entryIds')))
+  and (id in (sqlc.slice('entry-ids')) or writer_id in (sqlc.slice('entry-ids')))
   and title <> @except_title
   and mood in (sqlc.slice(moods))
 order by id
