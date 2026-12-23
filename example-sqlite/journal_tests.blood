@@ -69,12 +69,12 @@ test "a list goes in wherever the query names it, beside other parameters" {
         assert queries.select_titles_except([3, 1])? == ["Two"]
         assert queries.select_titles_rated([0.1])? == ["One"]
         // 2 is both an entry, left out by its title, and the writer of entry 3.
-        let search = queries.SearchEntriesParams { min_price: 1.0, entryIds: [2], except_title: "Two", moods: [.Restless, .Calm], max_rows: 10 }
+        let search = queries.SearchEntriesParams { min_price: 1.0, entry_ids: [2], except_title: "Two", moods: [.Restless, .Calm], max_rows: 10 }
         assert queries.search_entries(search)? == [3]
-        assert queries.search_entries(queries.SearchEntriesParams { entryIds: [1, 2], ..search.clone() })? == [1, 3]
-        assert queries.search_entries(queries.SearchEntriesParams { entryIds: [1, 2], max_rows: 1, ..search.clone() })? == [1]
-        assert queries.search_entries(queries.SearchEntriesParams { entryIds: [1, 2], moods: [.Calm], ..search.clone() })? == [3]
-        assert queries.search_entries(queries.SearchEntriesParams { entryIds: [1, 2], min_price: 5.0, ..search.clone() })? == [1]
+        assert queries.search_entries(queries.SearchEntriesParams { entry_ids: [1, 2], ..search.clone() })? == [1, 3]
+        assert queries.search_entries(queries.SearchEntriesParams { entry_ids: [1, 2], max_rows: 1, ..search.clone() })? == [1]
+        assert queries.search_entries(queries.SearchEntriesParams { entry_ids: [1, 2], moods: [.Calm], ..search.clone() })? == [3]
+        assert queries.search_entries(queries.SearchEntriesParams { entry_ids: [1, 2], min_price: 5.0, ..search.clone() })? == [1]
         assert queries.pin_entries(queries.PinEntriesParams { pinned: true, ids: [2, 3, 99] })? == 2
         assert queries.select_entry(2)?.pinned
     } }
@@ -86,7 +86,7 @@ test "with an empty list, `in` finds nothing and `not in` finds everything" {
         assert queries.select_titles_by_ids([])? == []
         assert queries.select_titles_except([])? == ["One", "Two", "Three"]
         assert queries.pin_entries(queries.PinEntriesParams { pinned: true, ids: [] })? == 0
-        assert queries.search_entries(queries.SearchEntriesParams { min_price: 0.0, entryIds: [1], except_title: "", moods: [], max_rows: 10 })? == []
+        assert queries.search_entries(queries.SearchEntriesParams { min_price: 0.0, entry_ids: [1], except_title: "", moods: [], max_rows: 10 })? == []
     } }
 }
 
