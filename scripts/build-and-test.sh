@@ -38,6 +38,7 @@ start_postgres() {
 build() (
 	cd "$1"
 	mkdir -p target
+	blood pkg fetch
 	blood build sqlc_gen_blood.main --release -o target/sqlc-gen-blood
 )
 
@@ -49,7 +50,6 @@ run_tests() (
 
 case ${1:-all} in
 all)
-	(cd "$root" && blood pkg fetch)
 	build "$root"
 	(cd "$root/example" && sqlc diff)
 	start_postgres
@@ -60,11 +60,22 @@ mutants)
 	copy=$(mktemp -d)
 	missed=0
 	total=0
+	# checkout FOLDER: copies the working tree, without what git ignores.
+	checkout() {
+		mkdir -p "$1"
+		git -C "$root" ls-files -z --cached --others --exclude-standard | (cd "$root" && xargs -0 cp --parents -t "$1")
+	}
+	# Without a bug the copy has to pass, or every bug below would look caught.
+	checkout "$copy/none"
+	if ! { build "$copy/none" && (cd "$copy/none/example" && sqlc generate) && run_tests "$copy/none"; } >"$copy/none.log" 2>&1; then
+		echo "the tests fail before any bug is added" >&2
+		cat "$copy/none.log" >&2
+		exit 1
+	fi
 	while IFS=$'\t' read -r file from to why; do
 		[[ -z $file || $file == \#* || $why != *"${2:-}"* ]] && continue
 		total=$((total + 1))
-		mkdir -p "$copy/$total"
-		git -C "$root" ls-files -z --cached --others --exclude-standard | (cd "$root" && xargs -0 cp --parents -t "$copy/$total")
+		checkout "$copy/$total"
 		target=$copy/$total/$file
 		text=$(<"$target")
 		if [[ $text != *"$from"* ]]; then
