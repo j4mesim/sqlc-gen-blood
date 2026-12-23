@@ -1,0 +1,67 @@
+/// What is MySQL's alone: its types, its `set`, and its nameless parameters.
+namespace sqlc_gen_blood
+
+/// Unlike PostgreSQL's, these depend on more than the name: `tinyint(1)` is how MySQL spells `boolean`.
+priv fn mysql_scalar(c: plugin.Column, name: str) -> Option<Scalar> {
+    // A `cast` puts the sign in the name.
+    let unsigned = c.unsigned || name.ends_with(" unsigned")
+    match name.replace(" unsigned", "").replace(" signed", "") {
+        "tinyint" => if c.length == 1 { scalar("bool", .Bool) } else if unsigned { scalar("u8", .Int) } else { scalar("i8", .Int) },
+        "bool" | "boolean" => scalar("bool", .Bool),
+        "smallint" => if unsigned { scalar("u16", .Int) } else { scalar("i16", .Int) },
+        "mediumint" | "int" | "integer" => if unsigned { scalar("u32", .Int) } else { scalar("i32", .Int) },
+        "bigint" => if unsigned { scalar("u64", .Int) } else { scalar("i64", .Int) },
+        "year" => scalar("u16", .Int),
+        "float" => scalar("f32", .Real),
+        "double" | "double precision" | "real" => scalar("f64", .Real),
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => scalar("std.Vec<u8>", .Bytes),
+        "char" | "varchar" | "var_string" | "tinytext" | "text" | "mediumtext" | "longtext" => scalar("str", .Text),
+        "json" | "decimal" | "dec" | "fixed" | "numeric" | "date" | "time" | "datetime" | "timestamp" => scalar("str", .Text),
+        _ => .None,
+    }
+}
+
+/// sqlc reports a `set` column as an enum. Only its length tells: a set holds all its values at once, with commas.
+priv fn is_set(c: plugin.Column, values: Vec<str>) -> bool {
+    values.len() > 1 && c.length.to_i64() > values.fold(0i64, { longest, v => std.num.max(longest, v.len().to_i64()) })
+}
+
+/// Whether two columns hold the same Blood type, as `char` and `varchar` do.
+priv fn same_type(a: plugin.Column, b: plugin.Column) -> bool {
+    let first = a.r#type ?? plugin.Identifier {}
+    let second = b.r#type ?? plugin.Identifier {}
+    let known = mysql_scalar(a, first.name)
+    if known is .Some(_) { known == mysql_scalar(b, second.name) } else { first == second }
+}
+
+priv struct Numbered { priv text: str, priv params: Vec<plugin.Column> }
+
+/// MySQL's parameters are nameless `?`s, and sqlc lists them in the order of the text: a name used twice is listed twice.
+/// Giving each `?` the number of its parameter puts a repeated name back together. Blood's driver takes numbers.
+priv fn number_marks(q: plugin.Query, place: str) -> Numbered fails { Refusal } {
+    let marks = marks(q.text, .Mysql)
+    if marks.len() != q.params.len() { fail Refusal { why: "$place has ${marks.len()} parameters where sqlc lists ${q.params.len()}" } }
+    let params: Vec<plugin.Column> = []
+    let text = ""
+    let copied: u64 = 0
+    for i in 0..marks.len() {
+        let c = column_of(q.params[i])
+        if marks[i].slice != c.is_sqlc_slice { fail Refusal { why: "$place: sqlc listed its parameters out of order" } }
+        let number = params.len() + 1
+        if c.is_named_param {
+            for j in 0..params.len() {
+                if !params[j].is_named_param || params[j].name != c.name { continue }
+                if params[j].is_sqlc_slice != c.is_sqlc_slice || !same_type(params[j], c) {
+                    fail Refusal { why: "$place uses `${c.name}` as two different types; give each its own name" }
+                }
+                number = j + 1
+            }
+        }
+        if number > params.len() { params.push(c) }
+        text.push(q.text[copied..marks[i].at + 1])
+        copied = marks[i].at + 1
+        if !marks[i].slice { text.push("$number") }
+    }
+    text.push(q.text[copied..q.text.len()])
+    Numbered { text, params }
+}

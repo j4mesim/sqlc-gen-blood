@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # setup.sh installs the pinned Blood and sqlc into target/tools, where build-and-test.sh looks first. A tool whose version
-# already matches is left alone. PostgreSQL needs Docker, or a DATABASE_URL of your own.
+# already matches is left alone. PostgreSQL and MySQL need Docker, or a DATABASE_URL and MYSQL_URL of your own.
 #
 #   bash scripts/setup.sh
 set -euo pipefail
@@ -33,4 +33,4 @@ if ! has_sqlc; then
 fi
 has_blood && has_sqlc
 command -v clang >/dev/null || echo "missing clang 16 or newer, which Blood links with" >&2
-command -v docker >/dev/null || echo "missing Docker; without it, set DATABASE_URL to a PostgreSQL that may be wiped" >&2
+command -v docker >/dev/null || echo "missing Docker; without it, set DATABASE_URL and MYSQL_URL to databases that may be wiped" >&2

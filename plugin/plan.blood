@@ -60,6 +60,8 @@ pub struct Query {
 pub enum Returned {
     Nothing,
     Count,
+    /// The id the database gave an inserted row.
+    LastId,
     Value { field: Field, many: bool },
     /// `own` is the record when it belongs to this query alone rather than to a table.
     Row { record: str, width: u64, own: Option<Record>, many: bool },
@@ -106,19 +108,25 @@ priv struct Schema { priv engine: Engine, priv catalog: plugin.Catalog, priv opt
 
 priv fn plan_query(q: plugin.Query, schema: Schema) -> Query fails { Refusal } {
     let place = "query ${q.name} (${q.filename})"
-    let params = plan_fields([column_of(p) for p in q.params], "arg", schema, place)?
+    let numbered = if schema.engine is .Mysql { number_marks(q, place)? } else { Numbered { text: q.text.clone(), params: in_order(q, place)? } }
+    let params = plan_fields(numbered.params, "arg", schema, place)?
     let plain: u64 = 0
     let slices: u64 = 0
     for i in 0..params.len() {
-        if q.params[i].number.to_u64() != i + 1 { fail Refusal { why: "$place: sqlc numbered its parameters out of order" } }
         if params[i].list is .Slice { .. } { slices += 1 } else { plain = i + 1 }
     }
-    if slices > 0 && has_bare_mark(q.text, schema.engine) {
+    if slices > 0 && marks(numbered.text, schema.engine).any({ m => !m.slice }) {
         fail Refusal { why: "$place uses `?` beside `sqlc.slice`; name every parameter, as in `@name`" }
     }
+    let writes = writes(q.text, schema.engine)
+    if writes && schema.engine is .Mysql && q.columns.len() > 0 { fail Refusal { why: "$place: a write returns no rows in MySQL" } }
     let returned: Returned = match q.cmd {
         ":exec" => .Nothing,
         ":execrows" => .Count,
+        ":execlastid" => {
+            if !(schema.engine is .Mysql) { fail Refusal { why: "$place is `:execlastid`; use `:one` with `returning id`" } }
+            .LastId
+        }
         ":one" => plan_returned(q, false, schema, place)?,
         ":many" => plan_returned(q, true, schema, place)?,
         _ => fail Refusal { why: "$place is `${q.cmd}`; supported are `:one`, `:many`, `:exec` and `:execrows`" },
@@ -127,12 +135,20 @@ priv fn plan_query(q: plugin.Query, schema: Schema) -> Query fails { Refusal } {
         name: q.name.clone(),
         doc: std.text.join([c.trim() for c in q.comments], "\n"),
         source: q.filename.clone(),
-        text: q.text.clone(),
-        writes: writes(q.text, schema.engine),
+        text: numbered.text.clone(),
+        writes,
         plain,
         params,
         returned,
     }
+}
+
+/// The parameters of a text that numbers them itself.
+priv fn in_order(q: plugin.Query, place: str) -> Vec<plugin.Column> fails { Refusal } {
+    for i in 0..q.params.len() {
+        if q.params[i].number.to_u64() != i + 1 { fail Refusal { why: "$place: sqlc numbered its parameters out of order" } }
+    }
+    [column_of(p) for p in q.params]
 }
 
 priv fn plan_returned(q: plugin.Query, many: bool, schema: Schema, place: str) -> Returned fails { Refusal } {
@@ -180,7 +196,7 @@ priv fn plan_scalar(c: plugin.Column, name: str, schema: Schema, place: str) -> 
     let db_type = split_type(c.r#type ?? plugin.Identifier {})
     let table = match c.table { .Some(t) => t.name.clone(), .None => "" }
     let column = if c.original_name == "" { c.name.clone() } else { c.original_name.clone() }
-    let known = schema.engine.scalar(db_type.name)
+    let known = schema.engine.scalar(c, db_type.name)
     // An array column's override still needs to know how PostgreSQL writes the elements.
     let element: Element = match known { .Some(s) => s.element, .None => .Text }
     for o in schema.options.overrides {
@@ -194,9 +210,14 @@ priv fn plan_scalar(c: plugin.Column, name: str, schema: Schema, place: str) -> 
     if db_type.schema == "" || db_type.schema == "pg_catalog" {
         if known is .Some(s) { return s.clone() }
     }
-    if find_enum(schema.catalog, db_type) is .Some(record) { return Scalar { name: escaped(record), element: .Text } }
+    if find_enum(schema.catalog, db_type) is .Some(found) {
+        if schema.engine is .Mysql && is_set(c, found.values) {
+            fail Refusal { why: "$place: `$name` is a `set`, which has no Blood type here; add an override with `column: $table.$column` and `blood_type: str`" }
+        }
+        return Scalar { name: escaped(found.record), element: .Text }
+    }
     if db_type.name == "any" {
-        fail Refusal { why: "$place: sqlc can't tell the type of `$name`; write `cast(... as text)`, or add an override with `db_type: any`" }
+        fail Refusal { why: "$place: sqlc can't tell the type of `$name`; write `${schema.engine.cast_to_text()}`, or add an override with `db_type: any`" }
     }
     fail Refusal { why: "$place: `$name` has type `${db_type.name}`, which has no Blood type here; add an override with `db_type: ${db_type.name}`" }
 }
@@ -262,11 +283,13 @@ priv fn find_table(catalog: plugin.Catalog, id: plugin.Identifier) -> Option<Fou
     .None
 }
 
-priv fn find_enum(catalog: plugin.Catalog, id: plugin.Identifier) -> Option<str> {
+priv struct FoundEnum { priv record: str, priv values: Vec<str> }
+
+priv fn find_enum(catalog: plugin.Catalog, id: plugin.Identifier) -> Option<FoundEnum> {
     let wanted = if id.schema == "" { catalog.default_schema.clone() } else { id.schema.clone() }
     for s in catalog.schemas {
         if s.name != wanted { continue }
-        for e in s.enums { if e.name == id.name { return .Some(catalog_type(catalog, s.name, id.name)) } }
+        for e in s.enums { if e.name == id.name { return .Some(FoundEnum { record: catalog_type(catalog, s.name, id.name), values: e.vals.clone() }) } }
     }
     .None
 }
@@ -295,7 +318,7 @@ priv fn column_of(p: plugin.Parameter) -> plugin.Column {
 priv fn query_uses(q: Query, name: str) -> bool {
     if q.params.any({ f => f.scalar.name == escaped(name) }) { return true }
     match q.returned {
-        .Nothing | .Count => false,
+        .Nothing | .Count | .LastId => false,
         .Value { field, .. } => field.scalar.name == escaped(name),
         .Row { record, own, .. } => record == name || (match own { .Some(r) => record_uses(r, name), .None => false }),
     }

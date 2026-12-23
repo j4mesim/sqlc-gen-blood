@@ -1,0 +1,22 @@
+/// `shop`: the code generated for MySQL, and the tests that run every query.
+///
+/// Blood 0.0.19 has no MySQL driver. This one is upstream's, from pull requests that aren't merged yet, on a fork of that
+/// release. A package can come from only one place, so `sql` is the fork's too, and this folder isn't in the workspace.
+Package {
+    name: "shop"
+    toolchain: "0.0.19"
+    // The generated code needs only the clock. A package outside a workspace can't grant its driver more than it has.
+    caps: [.Clock, .Fs, .Net, .Random]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random]
+    deps: [
+        Dep { name: "sql", source: .Git { url: "https://github.com/j4mesim/blood", rev: "7200ef18553ceddd4008bcb96303f8d58097dce2", path: "pkg/sql" }, caps: [.Clock] }
+    ]
+    test_deps: [
+        Dep { name: "mysql", source: .Git { url: "https://github.com/j4mesim/blood", rev: "7200ef18553ceddd4008bcb96303f8d58097dce2", path: "pkg/mysql" }, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "sql.mysql", source: .Git { url: "https://github.com/j4mesim/blood", rev: "7200ef18553ceddd4008bcb96303f8d58097dce2", path: "pkg/sql/mysql" }, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+    grants: [
+        Grant { via: ["mysql", "tls"], caps: [.Fs] }
+        Grant { via: ["mysql", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

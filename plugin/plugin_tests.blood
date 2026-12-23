@@ -43,8 +43,8 @@ test "a query it can't support is refused by name" {
 }
 
 test "a database it doesn't know is refused" {
-    let mysql = plugin.GenerateRequest { settings: .Some(plugin.Settings { engine: "mysql" }), ..request(OPTIONS, [], [], []) }
-    assert refusal(mysql).contains("engine \"mysql\"")
+    let oracle = plugin.GenerateRequest { settings: .Some(plugin.Settings { engine: "oracle" }), ..request(OPTIONS, [], [], []) }
+    assert refusal(oracle).contains("engine \"oracle\"")
 }
 
 /// `text` as SQLite's only query, with `params` numbered from one.
@@ -66,8 +66,57 @@ test "a SQLite list beside a parameter without a number is refused, as neither c
 }
 
 test "a question mark in a string, quoted name or comment is not a parameter" {
-    assert !has_bare_mark("select '?', \"?\", `?`, ?1 /* ? */ -- ?", .Sqlite)
-    assert has_bare_mark("select '?' = ?", .Sqlite)
+    assert !marks("select '?', \"?\", `?`, ?1 /* ? */ -- ?", .Sqlite).any({ _m => true })
+    assert marks("select '?' = ?", .Sqlite) == [Mark { at: 13, slice: false }]
+}
+
+/// `text` as MySQL's only query. sqlc numbers its parameters in an order of its own.
+priv fn mysql_query(text: str, params: Vec<plugin.Column>) -> plugin.Query {
+    plugin.Query { text: text.clone(), params: [plugin.Parameter { number: 9, column: .Some(c.clone()) } for c in params], ..query("Find", ":exec", []) }
+}
+
+priv fn named(name: str, db_type: str) -> plugin.Column { plugin.Column { is_named_param: true, ..column(name, db_type) } }
+
+/// The text and parameter names that `q` ends up with, or why it was refused.
+priv fn numbered(q: plugin.Query) -> str {
+    match (try number_marks(q, "query")) { .Ok(n) => "${n.text} | ${std.text.join([p.name.clone() for p in n.params], ",")}", .Err(refused) => refused.why.clone() }
+}
+
+test "MySQL's nameless parameters are numbered, and a name used twice keeps one number" {
+    let a = named("a", "int")
+    let ids = plugin.Column { is_sqlc_slice: true, ..named("ids", "int") }
+    assert numbered(mysql_query("? ? ? ?", [a.clone(), column("b", "int"), a.clone(), column("a", "int")])) == "?1 ?2 ?1 ?3 | a,b,a"
+    assert numbered(mysql_query("/*SLICE:ids*/? ? /*SLICE:ids*/?", [ids.clone(), a.clone(), ids.clone()])) == "/*SLICE:ids*/? ?2 /*SLICE:ids*/? | ids,a"
+    assert numbered(mysql_query("? ?", [named("a", "varchar"), named("a", "char")])) == "?1 ?1 | a"
+    assert numbered(mysql_query("? ?", [column("a", "int"), named("a", "int")])) == "?1 ?2 | a,a"
+    assert numbered(mysql_query("? ?", [a.clone(), named("a", "char")])).contains("two different types")
+    assert numbered(mysql_query("? ?", [a.clone()])).contains("2 parameters where sqlc lists 1")
+    assert numbered(mysql_query("? /*SLICE:ids*/?", [ids, a])).contains("out of order")
+}
+
+test "MySQL's own quoting and comments hide a question mark" {
+    let hidden = r#"'\'?' "\"?" `\` # ?
+-- ?
+/* ? */"#
+    assert marks(hidden, .Mysql) == []
+    assert marks("5--?", .Mysql) == [Mark { at: 3, slice: false }]
+    assert marks("5--?", .Sqlite) == []
+}
+
+/// `q` in a MySQL database with an enum and a set.
+priv fn mysql_refusal(q: plugin.Query) -> str {
+    let size = plugin.Enum { name: "item_size", vals: ["s", "xl"] }
+    let labels = plugin.Enum { name: "item_labels", vals: ["new", "sale"] }
+    refusal(plugin.GenerateRequest { settings: .Some(plugin.Settings { engine: "mysql" }), ..request(OPTIONS, [q.clone()], [], [size, labels]) })
+}
+
+test "what MySQL can't do, or sqlc can't tell apart, is refused" {
+    assert mysql_refusal(query("Get", ":one", [plugin.Column { length: 2, ..column("size", "item_size") }])) == ""
+    assert mysql_refusal(query("Get", ":one", [plugin.Column { length: 8, ..column("labels", "item_labels") }])).contains("`labels` is a `set`")
+    assert mysql_refusal(query("Get", ":one", [column("top", "any")])).contains("cast(... as char)")
+    assert mysql_refusal(plugin.Query { text: "delete from t", ..query("Get", ":one", [column("n", "int")]) }).contains("a write returns no rows")
+    assert mysql_refusal(query("Add", ":execlastid", [])) == ""
+    assert refusal_of(query("Add", ":execlastid", [])).contains("returning id")
 }
 
 test "SQLite types are known by their first word, in any case" {
