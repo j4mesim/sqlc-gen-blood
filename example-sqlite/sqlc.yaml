@@ -1,0 +1,17 @@
+version: "2"
+plugins:
+  - name: blood
+    process:
+      cmd: ../target/sqlc-gen-blood
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries
+    codegen:
+      - plugin: blood
+        out: generated
+        options:
+          namespace: journal.queries
+          overrides:
+            - column: entry.mood
+              blood_type: journal.Mood

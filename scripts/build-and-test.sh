@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# build-and-test.sh builds the plugin, checks that example/generated is what it writes, and runs every generated query
-# against PostgreSQL.
+# build-and-test.sh builds the plugin, checks that each generated folder is what it writes, and runs every generated
+# query: example/ against PostgreSQL, example-sqlite/ in memory.
 #
 #   bash scripts/build-and-test.sh                  the checks
 #   bash scripts/build-and-test.sh mutants [TEXT]   the same tests against each deliberate bug in scripts/mutants.txt,
@@ -42,6 +42,13 @@ build() (
 	blood build sqlc_gen_blood.main --release -o target/sqlc-gen-blood
 )
 
+# each_example FOLDER COMMAND...: runs a command in every example of the checkout in FOLDER.
+each_example() {
+	local folder=$1 example
+	shift
+	for example in example example-sqlite; do (cd "$folder/$example" && "$@") || return; done
+}
+
 # A debug build of the tests doesn't link against Blood 0.0.19's precompiled std outside Blood's own repo.
 run_tests() (
 	cd "$1"
@@ -51,7 +58,7 @@ run_tests() (
 case ${1:-all} in
 all)
 	build "$root"
-	(cd "$root/example" && sqlc diff)
+	each_example "$root" sqlc diff
 	start_postgres
 	run_tests "$root"
 	;;
@@ -67,7 +74,7 @@ mutants)
 	}
 	# Without a bug the copy has to pass, or every bug below would look caught.
 	checkout "$copy/none"
-	if ! { build "$copy/none" && (cd "$copy/none/example" && sqlc generate) && run_tests "$copy/none"; } >"$copy/none.log" 2>&1; then
+	if ! { build "$copy/none" && each_example "$copy/none" sqlc generate && run_tests "$copy/none"; } >"$copy/none.log" 2>&1; then
 		echo "the tests fail before any bug is added" >&2
 		cat "$copy/none.log" >&2
 		exit 1
@@ -89,7 +96,7 @@ mutants)
 			exit 1
 		fi
 		# The generated text changing isn't counted: only a failing compile or test shows that the bug matters.
-		if (cd "$copy/$total/example" && sqlc generate) >>"$copy/$total.log" 2>&1 && run_tests "$copy/$total" >>"$copy/$total.log" 2>&1; then
+		if each_example "$copy/$total" sqlc generate >>"$copy/$total.log" 2>&1 && run_tests "$copy/$total" >>"$copy/$total.log" 2>&1; then
 			echo "MISSED  $why"
 			missed=$((missed + 1))
 		else

@@ -1,0 +1,30 @@
+/// The databases sqlc reads and this plugin writes for. What differs between them is decided here or in the file named after
+/// the database.
+namespace sqlc_gen_blood
+
+@derive(Copy, Eq, Show)
+pub enum Engine { Postgres, Sqlite }
+
+pub fn Engine.parse(name: str) -> Engine fails { Refusal } {
+    match name {
+        "postgresql" => .Postgres,
+        "sqlite" => .Sqlite,
+        _ => fail Refusal { why: "engine \"$name\" is not supported yet; only \"postgresql\" and \"sqlite\" are" },
+    }
+}
+
+/// One value's Blood type.
+@derive(Eq, Show)
+pub struct Scalar { pub name: str, pub element: Element }
+
+/// How a value of a type arrives when the driver can't say: as text inside a PostgreSQL array, or as a SQLite integer in a
+/// `real` column.
+@derive(Copy, Eq, Show)
+pub enum Element { Bool, Int, Real, Text, Bytes }
+
+/// The Blood type for the database's `name`, or `None` for a type with no obvious one.
+pub fn Engine.scalar(engine: Engine, name: str) -> Option<Scalar> {
+    match engine { .Postgres => postgres_scalar(name), .Sqlite => sqlite_scalar(name) }
+}
+
+priv fn scalar(name: str, element: Element) -> Option<Scalar> { .Some(Scalar { name: name.clone(), element }) }

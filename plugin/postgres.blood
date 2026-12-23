@@ -1,32 +1,22 @@
-/// What PostgreSQL's types become in Blood. Another database gets a file like this one.
+/// What PostgreSQL's types become in Blood.
 namespace sqlc_gen_blood
-
-/// How the text of an array element becomes a `sql.Val`. The driver has already done this for a plain column.
-@derive(Copy, Eq, Show)
-pub enum Element { Bool, Int, Real, Text, Bytes }
-
-/// One value's Blood type.
-@derive(Eq, Show)
-pub struct Scalar { pub name: str, pub element: Element }
 
 /// The Blood type for PostgreSQL's `name`, or `None` for a type with no obvious one.
 ///
 /// Dates, UUIDs, numerics and JSON stay as the text PostgreSQL writes. An override gives them a type of your own.
 priv fn postgres_scalar(name: str) -> Option<Scalar> {
     match name {
-        "bool" | "boolean" => .Some(Scalar { name: "bool", element: .Bool }),
-        "int2" | "smallint" | "smallserial" | "serial2" => .Some(Scalar { name: "i16", element: .Int }),
-        "int4" | "int" | "integer" | "serial" | "serial4" => .Some(Scalar { name: "i32", element: .Int }),
-        "int8" | "bigint" | "bigserial" | "serial8" | "oid" => .Some(Scalar { name: "i64", element: .Int }),
-        "float4" | "real" => .Some(Scalar { name: "f32", element: .Real }),
-        "float8" | "float" | "double precision" => .Some(Scalar { name: "f64", element: .Real }),
-        "bytea" => .Some(Scalar { name: "std.Vec<u8>", element: .Bytes }),
-        "text" | "varchar" | "bpchar" | "char" | "character varying" | "citext" | "name" => .Some(text_scalar()),
-        "uuid" | "json" | "jsonb" | "numeric" | "decimal" => .Some(text_scalar()),
-        "date" | "time" | "timetz" | "timestamp" | "timestamptz" | "interval" => .Some(text_scalar()),
-        "inet" | "cidr" | "macaddr" => .Some(text_scalar()),
+        "bool" | "boolean" => scalar("bool", .Bool),
+        "int2" | "smallint" | "smallserial" | "serial2" => scalar("i16", .Int),
+        "int4" | "int" | "integer" | "serial" | "serial4" => scalar("i32", .Int),
+        "int8" | "bigint" | "bigserial" | "serial8" | "oid" => scalar("i64", .Int),
+        "float4" | "real" => scalar("f32", .Real),
+        "float8" | "float" | "double precision" => scalar("f64", .Real),
+        "bytea" => scalar("std.Vec<u8>", .Bytes),
+        "text" | "varchar" | "bpchar" | "char" | "character varying" | "citext" | "name" => scalar("str", .Text),
+        "uuid" | "json" | "jsonb" | "numeric" | "decimal" => scalar("str", .Text),
+        "date" | "time" | "timetz" | "timestamp" | "timestamptz" | "interval" => scalar("str", .Text),
+        "inet" | "cidr" | "macaddr" => scalar("str", .Text),
         _ => .None,
     }
 }
-
-priv fn text_scalar() -> Scalar { Scalar { name: "str", element: .Text } }

@@ -9,7 +9,7 @@ pub enum Genre {
     r#Self,
 }
 
-/// The value as PostgreSQL spells it.
+/// The value as the database spells it.
 pub fn Genre.text(value: Genre) -> str {
     match value {
         .Fiction => "fiction",

@@ -1,0 +1,16 @@
+/// What SQLite's types become in Blood. SQLite takes any name as a column's type; these are the ones sqlc's Go knows.
+namespace sqlc_gen_blood
+
+priv fn sqlite_scalar(name: str) -> Option<Scalar> {
+    // `varchar(200)` and `decimal(10, 2)` hold what `varchar` and `decimal` do.
+    let base = match (try std.text.split_once(std.text.ascii_lower_str(name), "(")) { .Ok(pair) => pair.before.trim(), .Err(_) => std.text.ascii_lower_str(name) }
+    match base {
+        "int" | "integer" | "tinyint" | "smallint" | "mediumint" | "bigint" | "unsignedbigint" | "int2" | "int8" => scalar("i64", .Int),
+        "bool" | "boolean" => scalar("bool", .Bool),
+        "real" | "double" | "double precision" | "doubleprecision" | "float" | "decimal" | "numeric" => scalar("f64", .Real),
+        "blob" => scalar("std.Vec<u8>", .Bytes),
+        "text" | "varchar" | "character" | "char" | "nchar" | "nvarchar" | "varyingcharacter" | "nativecharacter" | "clob" | "json" => scalar("str", .Text),
+        "date" | "datetime" | "timestamp" | "time" => scalar("str", .Text),
+        _ => .None,
+    }
+}

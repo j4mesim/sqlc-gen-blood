@@ -35,11 +35,8 @@ priv fn respond(input: [u8]) -> Vec<u8> fails { Refusal } {
 
 /// The Blood files for `request`.
 pub fn generate(request: plugin.GenerateRequest) -> Vec<plugin.File> fails { Refusal } {
-    let engine = match request.settings { .Some(settings) => settings.engine.clone(), .None => "" }
-    if engine != "postgresql" {
-        fail Refusal { why: "engine \"$engine\" is not supported yet; only \"postgresql\" is" }
-    }
+    let engine = Engine.parse(match request.settings { .Some(settings) => settings.engine.clone(), .None => "" })?
     let options = Options.parse(request.plugin_options.view_of())?
-    let plan = Plan.of(request, options)?
+    let plan = Plan.of(request, engine, options)?
     write_files(plan)
 }
