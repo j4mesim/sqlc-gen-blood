@@ -58,3 +58,4 @@ plugin/sqlite.blood	"bool" | "boolean" => scalar("bool", .Bool)	"bool" | "boolea
 plugin/statement.blood	|| replaces(words)	 	a replace behind `with` passes as a read
 plugin/statement.blood	(byte == '`' && !(engine is .Postgres))	false	names in backticks count as words
 plugin/statement.blood	if engine is .Postgres && at_pair	if at_pair	SQLite's comments nest
+plugin/naming.blood	 && !plural	 	SelectByIDs becomes select_by_i_ds

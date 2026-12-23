@@ -67,14 +67,10 @@ mutants)
 	copy=$(mktemp -d)
 	missed=0
 	total=0
-	# checkout FOLDER: copies the working tree, without what git ignores.
-	checkout() {
-		mkdir -p "$1"
-		git -C "$root" ls-files -z --cached --others --exclude-standard | (cd "$root" && xargs -0 cp --parents -t "$1")
-	}
+	# One copy of the working tree, without what git ignores. It is reused, so each bug only recompiles what it touches.
+	git -C "$root" ls-files -z --cached --others --exclude-standard | (cd "$root" && xargs -0 cp --parents -t "$copy")
 	# Without a bug the copy has to pass, or every bug below would look caught.
-	checkout "$copy/none"
-	if ! { build "$copy/none" && each_example "$copy/none" sqlc generate && run_tests "$copy/none"; } >"$copy/none.log" 2>&1; then
+	if ! { build "$copy" && each_example "$copy" sqlc generate && run_tests "$copy"; } >"$copy/none.log" 2>&1; then
 		echo "the tests fail before any bug is added" >&2
 		cat "$copy/none.log" >&2
 		exit 1
@@ -82,26 +78,26 @@ mutants)
 	while IFS=$'\t' read -r file from to why; do
 		[[ -z $file || $file == \#* || $why != *"${2:-}"* ]] && continue
 		total=$((total + 1))
-		checkout "$copy/$total"
-		target=$copy/$total/$file
-		text=$(<"$target")
+		target=$copy/$file
+		text=$(<"$root/$file")
 		if [[ $text != *"$from"* ]]; then
 			echo "STALE   $why: \`$from\` is not in $file" >&2
 			exit 1
 		fi
 		printf '%s\n' "${text/"$from"/"$to"}" >"$target"
-		if ! build "$copy/$total" >"$copy/$total.log" 2>&1; then
+		if ! build "$copy" >"$copy/$total.log" 2>&1; then
 			echo "BROKEN  $why: the plugin no longer compiles" >&2
 			cat "$copy/$total.log" >&2
 			exit 1
 		fi
 		# The generated text changing isn't counted: only a failing compile or test shows that the bug matters.
-		if each_example "$copy/$total" sqlc generate >>"$copy/$total.log" 2>&1 && run_tests "$copy/$total" >>"$copy/$total.log" 2>&1; then
+		if each_example "$copy" sqlc generate >>"$copy/$total.log" 2>&1 && run_tests "$copy" >>"$copy/$total.log" 2>&1; then
 			echo "MISSED  $why"
 			missed=$((missed + 1))
 		else
 			echo "caught  $why"
 		fi
+		cp "$root/$file" "$target"
 	done <"$root/scripts/mutants.txt"
 	echo "$((total - missed)) of $total caught; logs in $copy"
 	[[ $missed == 0 ]]

@@ -144,6 +144,9 @@ test "a type outside the default schema carries its schema's name" {
 
 test "names become Blood names" {
     assert value_name("GetURLByID") == "get_url_by_id"
+    assert value_name("SelectByIDs") == "select_by_ids"
+    assert value_name("IDsOfURLs_2") == "ids_of_urls_2"
+    assert value_name("GetIDSet") == "get_id_set"
     assert value_name("UpdatePublicJWK") == "update_public_jwk"
     assert value_name("already_snake") == "already_snake"
     assert type_name("non-fiction") == "NonFiction"
