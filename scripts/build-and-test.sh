@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # build-and-test.sh builds the plugin, checks that each generated folder is what it writes, and runs every generated
-# query: example/ against PostgreSQL, example-sqlite/ in memory.
+# query: example/ against PostgreSQL, example-mysql/ against MySQL, example-sqlite/ in memory.
 #
 #   bash scripts/build-and-test.sh                  the checks
 #   bash scripts/build-and-test.sh mutants [TEXT]   the same tests against each deliberate bug in scripts/mutants.txt,
 #                                                    or only those described with TEXT
 #
-# PostgreSQL is a throwaway container, or whatever DATABASE_URL names. Its tables are emptied.
+# PostgreSQL and MySQL are throwaway containers. DATABASE_URL names a PostgreSQL to use instead, and MYSQL_URL a MySQL
+# that already has example-mysql/schema.sql. Their tables are emptied.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -20,18 +21,35 @@ fi
 export BLOOD_NO_VERDICT_CACHE=1
 export BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-60000}
 
+containers=()
+trap '((${#containers[@]} == 0)) || docker stop -t 0 "${containers[@]}" >/dev/null' EXIT
+
 start_postgres() {
 	if [[ -n ${DATABASE_URL:-} ]]; then
 		psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 <"$root/example/schema.sql"
 		return
 	fi
+	local container
 	container=$(docker run -d --rm -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:18-alpine)
-	trap 'docker stop -t 0 "$container" >/dev/null' EXIT
+	containers+=("$container")
 	# The image starts a first server on its socket only, to initialise. Asking over TCP waits for the second.
 	until docker exec "$container" pg_isready -q -h 127.0.0.1; do sleep 0.2; done
 	docker exec -i "$container" psql -q -v ON_ERROR_STOP=1 -U postgres <"$root/example/schema.sql"
 	DATABASE_URL="postgres://postgres:postgres@$(docker port "$container" 5432/tcp)/postgres?sslmode=disable"
 	export DATABASE_URL
+}
+
+start_mysql() {
+	if [[ -n ${MYSQL_URL:-} ]]; then return; fi
+	local container
+	# Blood's driver can't use MySQL's default password check without TLS.
+	container=$(docker run -d --rm -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=shop -p 127.0.0.1::3306 mysql:8.4 --mysql-native-password=ON)
+	containers+=("$container")
+	# This image also starts a first server without TCP.
+	until docker exec -e MYSQL_PWD=root "$container" mysql -h 127.0.0.1 -e "select 1" >/dev/null 2>&1; do sleep 0.5; done
+	docker exec -e MYSQL_PWD=root "$container" mysql -e "create user shop identified with mysql_native_password by 'shop'; grant all on shop.* to shop"
+	docker exec -i -e MYSQL_PWD=root "$container" mysql shop <"$root/example-mysql/schema.sql"
+	export MYSQL_URL="mysql://shop:shop@$(docker port "$container" 3306/tcp)/shop?sslmode=disable"
 }
 
 # build FOLDER: builds the plugin of the checkout in FOLDER.
@@ -46,13 +64,13 @@ build() (
 each_example() {
 	local folder=$1 example
 	shift
-	for example in example example-sqlite; do (cd "$folder/$example" && "$@") || return; done
+	for example in example example-sqlite example-mysql; do (cd "$folder/$example" && "$@") || return; done
 }
 
 # A debug build of the tests doesn't link against Blood 0.0.19's precompiled std outside Blood's own repo.
 run_tests() (
 	cd "$1"
-	blood check && blood test --release
+	blood check && blood test --release && cd example-mysql && blood pkg fetch && blood check && blood test --release
 )
 
 case ${1:-all} in
@@ -60,10 +78,12 @@ all)
 	build "$root"
 	each_example "$root" sqlc diff
 	start_postgres
+	start_mysql
 	run_tests "$root"
 	;;
 mutants)
 	start_postgres
+	start_mysql
 	copy=$(mktemp -d)
 	missed=0
 	total=0

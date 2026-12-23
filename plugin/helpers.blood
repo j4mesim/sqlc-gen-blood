@@ -12,6 +12,7 @@ priv fn used_helpers(code: str) -> str {
         Helper { call: "sqlc_rows(", text: ROWS },
         Helper { call: "sqlc_one(", text: ONE },
         Helper { call: "sqlc_exec(", text: EXEC },
+        Helper { call: "sqlc_insert(", text: INSERT },
         Helper { call: "sqlc_array(", text: ARRAY },
         Helper { call: "sqlc_value(", text: VALUE },
         Helper { call: "sqlc_list(", text: LIST },
@@ -64,6 +65,21 @@ priv fn sqlc_value(value: sql.Val) -> sql.Val {
         .Real(f) => .Text(if f != f { "NaN" } else if f - f != 0.0 { if f > 0.0 { "Infinity" } else { "-Infinity" } } else { "$f" }),
         _ => value.clone(),
     }
+}
+"#
+
+priv const INSERT: str = r#"/// Runs `text` and returns the id the database gave the row, the first one for several rows, or 0 when it gave none.
+/// The three statements share a connection. The first forgets the id of an earlier insert.
+priv fn sqlc_insert(text: str, params: [sql.Val], id: u64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let out = sql.Db.run_batch(.Auto, [
+        sql.BatchOp { kind: .Query, sql: "select last_insert_id(0)", params: [] },
+        sql.BatchOp { kind: .Exec, sql: text.clone(), params: [value.clone() for value in params], stmt_id: id },
+        sql.BatchOp { kind: .Query, sql: "select last_insert_id()", params: [] },
+    ])?
+    if out.len() != 3 { fail .Internal }
+    let .Rows { rows } = out[2] else { fail .Internal }
+    if rows.items.len() != 1 || rows.items[0].len() != 1 { fail .Decode }
+    sql.FromVal.from_val(rows.items[0].vals[0])?
 }
 "#
 
@@ -136,13 +152,13 @@ priv fn sqlc_real(value: sql.Val) -> sql.Val {
 "#
 
 priv const SLICE: str = r#"/// Puts a parameter into `text` for each of `items`, at every `mark`. With no items
-/// the list is empty, so `in` finds nothing and `not in` finds everything.
+/// it puts in a query without rows, so `in` finds nothing and `not in` finds everything.
 priv fn sqlc_slice<T: sql.ToVal>(mut text: str, mark: str, items: std.Vec<T>, mut values: std.Vec<sql.Val>) fails { sql.Error } {
     let marks = ""
     for item in items {
         values.push(sql.ToVal.to_val(item)?)
         marks.push(if marks == "" { "?${values.len()}" } else { ", ?${values.len()}" })
     }
-    text = text.replace(mark, marks)
+    text = text.replace(mark, if marks == "" { "select null where false" } else { marks })
 }
 "#

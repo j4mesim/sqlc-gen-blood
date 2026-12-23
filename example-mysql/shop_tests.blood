@@ -1,0 +1,198 @@
+/// Runs every generated query against the MySQL that `MYSQL_URL` names. Each test starts from an empty database.
+namespace shop
+
+/// Text that breaks a careless quoter: SQL, JSON and Blood syntax, sqlc's own marker, and characters beyond ASCII.
+priv const AWKWARD: str = r#"a'b"c\d,{e} ?1 ? $x ${y} NULL /*SLICE:ids*/? # --
+naïve 🩸"#
+
+priv fn database() -> sql.mysql.PoolConfig needs { std.sys.Env } fails { sql.Error } {
+    let url = std.sys.Env.var("MYSQL_URL") ?? fail .Usage
+    let config = mysql.Config.from_url(url) catch { _ => fail .Usage }
+    // MySQL 8's own default, utf8mb4_0900_ai_ci. With the driver's, `cast(? as char)` can't be compared to a column.
+    sql.mysql.PoolConfig { mysql: mysql.Config { collation: 255, ..config } }
+}
+
+priv fn empty() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("delete from product; delete from maker; alter table maker auto_increment = 1")?
+}
+
+priv fn add_maker(name: str, note: Option<str>) -> i64 needs { sql.Db } fails { sql.Error } {
+    queries.insert_maker(queries.InsertMakerParams { name: name.clone(), note: note.clone(), founded: .Some("1929-10-21") })?
+}
+
+/// Every column filled with its lowest or oddest value, or only the required ones with their highest.
+priv fn product(sku: str, maker_id: u64, title: str, full: bool) -> queries.InsertProductParams {
+    queries.InsertProductParams {
+        sku: sku.clone(),
+        maker_id,
+        title: title.clone(),
+        size: if full { .ExtraLarge } else { .Small },
+        second_size: if full { .Some(.r#Self) } else { .None },
+        labels: if full { "new,sale" } else { "" },
+        r#match: full,
+        tiny: if full { -128 } else { 127 },
+        tiny_unsigned: if full { 0 } else { 255 },
+        small: if full { .Some(-32768) } else { .None },
+        small_unsigned: if full { .Some(65535) } else { .None },
+        medium: if full { -8388608 } else { 8388607 },
+        stock: if full { -2147483648 } else { 2147483647 },
+        stock_unsigned: if full { 0 } else { 4294967295 },
+        big: if full { std.i64.MIN } else { std.i64.MAX },
+        big_unsigned: if full { 0 } else { 9223372036854775807 },
+        price: "12.50",
+        rating: if full { .Some(0.1) } else { .None },
+        weight: if full { .Some(1.1f32) } else { .None },
+        photo: if full { .Some([0, 255, 92, 39]) } else { .None },
+        digest: if full { .Some([0, 1, 2, 255]) } else { .None },
+        made: if full { .Some(1974) } else { .None },
+        detail: "{\"a\": [1, null, \"é🩸\"]}",
+        listed_at: if full { "1974-05-01 00:00:00.000001" } else { "9999-12-31 23:59:59.5" },
+        sold_at: if full { .Some("2001-02-03 04:05:06") } else { .None },
+        opens: if full { .Some("-12:30:00") } else { .None },
+    }
+}
+
+test "a row comes back as it went in, with every column filled and with none that can be null" {
+    provide { std.sys.Host } { provide { sql.mysql.Open(database()?) } {
+        empty()?
+        let maker = add_maker(AWKWARD, .None)?
+        assert queries.select_maker(1)? == queries.Maker { id: 1, name: AWKWARD.clone(), note: .None, founded: .Some("1929-10-21") }
+        for full in [true, false] {
+            let sent = product(if full { "full" } else { "plain" }, maker.to_u64(), if full { AWKWARD } else { "Plain" }, full)
+            queries.insert_product(sent)?
+            let got = queries.select_product(sent.sku)?
+            assert got.sku == sent.sku
+            assert got.maker_id == sent.maker_id
+            assert got.title == sent.title
+            assert got.size == sent.size
+            assert got.second_size == (match sent.second_size { .Some(_) => .Some(queries.ProductSecondSize.r#Self), .None => .None })
+            assert got.labels == sent.labels
+            assert got.r#match == sent.r#match
+            assert got.tiny == sent.tiny
+            assert got.tiny_unsigned == sent.tiny_unsigned
+            assert got.small == sent.small
+            assert got.small_unsigned == sent.small_unsigned
+            assert got.medium == sent.medium
+            assert got.stock == sent.stock
+            assert got.stock_unsigned == sent.stock_unsigned
+            assert got.big == sent.big
+            assert got.big_unsigned == sent.big_unsigned
+            assert got.price == sent.price
+            assert got.rating == sent.rating
+            assert got.weight == sent.weight
+            assert got.photo == sent.photo
+            assert got.digest == sent.digest
+            assert got.made == sent.made
+            assert got.detail == sent.detail
+            assert got.listed_at == (if full { sent.listed_at.clone() } else { "9999-12-31 23:59:59.500000" })
+            assert got.sold_at == sent.sold_at
+            assert got.opens == sent.opens
+        }
+    } }
+}
+
+/// Maker 1 with "a" (One, full) and "b" (Two), maker 2 with "c" (Three).
+priv fn fill() needs { sql.Db } fails { sql.Error } {
+    empty()?
+    let first = add_maker("Ursula", .Some("note"))?
+    let second = add_maker("Octavia", .None)?
+    queries.insert_product(product("a", first.to_u64(), "One", true))?
+    queries.insert_product(product("b", first.to_u64(), "Two", false))?
+    queries.insert_product(product("c", second.to_u64(), "Three", false))?
+}
+
+test "names and lists go in wherever the query names them, among nameless parameters" {
+    provide { std.sys.Host } { provide { sql.mysql.Open(database()?) } {
+        fill()?
+        let search = queries.SearchProductsParams { stock: std.i32.MIN, words: ["a", "Two", "Three"], except_title: "Two", sizes: [.Small, .ExtraLarge], limit: 10, offset: 0 }
+        assert queries.search_products(search)? == ["a", "c"]
+        assert queries.search_products(queries.SearchProductsParams { except_title: AWKWARD.clone(), ..search.clone() })? == ["a", "b", "c"]
+        assert queries.search_products(queries.SearchProductsParams { except_title: "Two?it\"s ?", ..search.clone() })? == ["a", "c"]
+        assert queries.search_products(queries.SearchProductsParams { sizes: [.Small], ..search.clone() })? == ["c"]
+        assert queries.search_products(queries.SearchProductsParams { stock: 0, ..search.clone() })? == ["c"]
+        assert queries.search_products(queries.SearchProductsParams { limit: 1, ..search.clone() })? == ["a"]
+        assert queries.search_products(queries.SearchProductsParams { offset: 1, ..search.clone() })? == ["c"]
+        assert queries.search_products(queries.SearchProductsParams { words: [], ..search.clone() })? == []
+        assert queries.select_skus_except(["a", "c"])? == ["b"]
+        assert queries.select_skus_except([])? == ["a", "b", "c"]
+        assert queries.select_titles_like("T")? == ["Three", "Two"]
+    } }
+}
+
+test "an insert gives back the id of its own row, or 0 when the database made none" {
+    provide { std.sys.Host } { provide { sql.mysql.Open(database()?) } {
+        empty()?
+        assert add_maker("Ursula", .None)? == 1
+        assert queries.insert_maker_ignore("Octavia")? == 2
+        // The connection still holds the id 2 here.
+        assert queries.insert_maker_ignore("Octavia")? == 0
+        queries.insert_maker_with_id(queries.InsertMakerWithIDParams { id: 40, name: "Joanna" })?
+        assert add_maker("Samuel", .None)? == 41
+        let inside = sql.tx({ mut tx => provide { sql.InTx(tx.id()) } { add_maker("James", .None)? } })?
+        assert queries.select_maker(inside.to_u64())?.name == "James"
+        assert (try add_maker("James", .None)) == .Err(sql.Error.UniqueViolation)
+    } }
+}
+
+test "joined rows keep both ids apart" {
+    provide { std.sys.Host } { provide { sql.mysql.Open(database()?) } {
+        fill()?
+        let flat = queries.select_products_with_maker()?
+        assert flat.len() == 3
+        assert flat[0] == queries.SelectProductsWithMakerRow { sku: "a", title: "One", id: .Some(1), maker_name: .Some("Ursula"), note: .Some("note") }
+        assert flat[2] == queries.SelectProductsWithMakerRow { sku: "c", title: "Three", id: .None, maker_name: .None, note: .None }
+        let nested = queries.select_products_embedded()?
+        assert nested.len() == 3
+        assert nested[0].product == queries.select_product("a")?
+        assert nested[0].maker == queries.select_maker(1)?
+        assert nested[2].maker == queries.select_maker(2)?
+    } }
+}
+
+test "a write reports how many rows it changed, and a null parameter clears the column" {
+    provide { std.sys.Host } { provide { sql.mysql.Open(database()?) } {
+        fill()?
+        assert queries.select_note(1)? == .Some("note")
+        assert queries.update_note(queries.UpdateNoteParams { note: .None, id: 1 })? == 1
+        assert queries.update_note(queries.UpdateNoteParams { note: .None, id: 999 })? == 0
+        assert queries.select_note(1)? == .None
+        let totals = queries.select_totals()?
+        assert totals == queries.SelectTotalsRow { products: 3, stock: 2147483646, last_title: "Two", any_maker: true }
+    } }
+}
+
+test "what doesn't fit the generated type is an error, not a guess" {
+    provide { std.sys.Host } { provide { sql.mysql.Open(database()?) } {
+        empty()?
+        assert (try queries.select_maker(1)) == .Err(sql.Error.NotFound)
+        // sqlc calls `cast(max(...) as char)` never null, and over no rows it is.
+        assert (try queries.select_totals()) == .Err(sql.Error.Decode)
+        assert (try queries.insert_product(product("x", 99, "Nobody's", true))) is .Err(.ForeignKeyViolation)
+        let _ = add_maker("Ursula", .None)?
+        assert queries.select_only_maker()?.name == "Ursula"
+        let _ = add_maker("Octavia", .None)?
+        assert (try queries.select_only_maker()) == .Err(sql.Error.Decode)
+        // Past what Blood's `sql` can carry.
+        assert (try queries.select_maker(std.u64.MAX)) == .Err(sql.Error.Usage)
+    } }
+}
+
+test "queries join the transaction around them, and a read-only layer stops writes" {
+    provide { std.sys.Host } { provide { sql.mysql.Open(database()?) } {
+        empty()?
+        let undone = try sql.tx({ mut tx =>
+            provide { sql.InTx(tx.id()) } { let _ = add_maker("Ursula", .None)? }
+            fail sql.Error.Usage
+        })
+        assert undone is .Err(_)
+        assert queries.select_names()? == []
+        let _ = add_maker("Ursula", .None)?
+        provide { sql.ReadOnly } {
+            assert queries.select_names()? == ["Ursula"]
+            assert (try add_maker("Octavia", .None)) == .Err(sql.Error.Usage)
+            assert (try queries.delete_makers()) is .Err(.Usage)
+        }
+        queries.delete_makers()?
+        assert queries.select_names()? == []
+    } }
+}

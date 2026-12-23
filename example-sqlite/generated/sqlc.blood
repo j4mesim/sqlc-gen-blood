@@ -34,12 +34,12 @@ priv fn sqlc_real(value: sql.Val) -> sql.Val {
 }
 
 /// Puts a parameter into `text` for each of `items`, at every `mark`. With no items
-/// the list is empty, so `in` finds nothing and `not in` finds everything.
+/// it puts in a query without rows, so `in` finds nothing and `not in` finds everything.
 priv fn sqlc_slice<T: sql.ToVal>(mut text: str, mark: str, items: std.Vec<T>, mut values: std.Vec<sql.Val>) fails { sql.Error } {
     let marks = ""
     for item in items {
         values.push(sql.ToVal.to_val(item)?)
         marks.push(if marks == "" { "?${values.len()}" } else { ", ?${values.len()}" })
     }
-    text = text.replace(mark, marks)
+    text = text.replace(mark, if marks == "" { "select null where false" } else { marks })
 }

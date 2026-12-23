@@ -98,7 +98,7 @@ priv fn write_query(q: Query, engine: Engine) -> str {
     }
     let returns = match q.returned {
         .Nothing => "",
-        .Count => " -> i64",
+        .Count | .LastId => " -> i64",
         .Value { field, many } => " -> ${listed(type_text(field), many)}",
         .Row { record, many, .. } => " -> ${listed(escaped(record), many)}",
     }
@@ -114,6 +114,7 @@ priv fn write_query(q: Query, engine: Engine) -> str {
     match q.returned {
         .Nothing => out.push("    let _ = sqlc_exec($call)?\n"),
         .Count => out.push("    sqlc_exec($call)?\n"),
+        .LastId => out.push("    sqlc_insert($call)?\n"),
         .Value { field, many } => {
             let read = read_value(field, "row.vals[0]", engine)
             out.push(if many { "    [$read for row in sqlc_rows($kind, $call, 1)?]\n" }

@@ -3,13 +3,14 @@
 namespace sqlc_gen_blood
 
 @derive(Copy, Eq, Show)
-pub enum Engine { Postgres, Sqlite }
+pub enum Engine { Postgres, Sqlite, Mysql }
 
 pub fn Engine.parse(name: str) -> Engine fails { Refusal } {
     match name {
         "postgresql" => .Postgres,
         "sqlite" => .Sqlite,
-        _ => fail Refusal { why: "engine \"$name\" is not supported yet; only \"postgresql\" and \"sqlite\" are" },
+        "mysql" => .Mysql,
+        _ => fail Refusal { why: "engine \"$name\" is not supported yet; only \"postgresql\", \"sqlite\" and \"mysql\" are" },
     }
 }
 
@@ -22,9 +23,12 @@ pub struct Scalar { pub name: str, pub element: Element }
 @derive(Copy, Eq, Show)
 pub enum Element { Bool, Int, Real, Text, Bytes }
 
-/// The Blood type for the database's `name`, or `None` for a type with no obvious one.
-pub fn Engine.scalar(engine: Engine, name: str) -> Option<Scalar> {
-    match engine { .Postgres => postgres_scalar(name), .Sqlite => sqlite_scalar(name) }
+/// The Blood type for column `c`, whose type is the database's `name`, or `None` for a type with no obvious one.
+pub fn Engine.scalar(engine: Engine, c: plugin.Column, name: str) -> Option<Scalar> {
+    match engine { .Postgres => postgres_scalar(name), .Sqlite => sqlite_scalar(name), .Mysql => mysql_scalar(c, name) }
 }
+
+/// How to give a type to an expression that sqlc can't type.
+pub fn Engine.cast_to_text(engine: Engine) -> str { if engine is .Mysql { "cast(... as char)" } else { "cast(... as text)" } }
 
 priv fn scalar(name: str, element: Element) -> Option<Scalar> { .Some(Scalar { name: name.clone(), element }) }

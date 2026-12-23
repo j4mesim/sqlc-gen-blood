@@ -1,0 +1,17 @@
+version: "2"
+plugins:
+  - name: blood
+    process:
+      cmd: ../target/sqlc-gen-blood
+sql:
+  - engine: mysql
+    schema: schema.sql
+    queries: queries
+    codegen:
+      - plugin: blood
+        out: generated
+        options:
+          namespace: shop.queries
+          overrides:
+            - column: product.labels
+              blood_type: str

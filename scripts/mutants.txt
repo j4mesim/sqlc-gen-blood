@@ -47,9 +47,9 @@ plugin/statement.blood	"with" => words.any { w => w == "insert" || w == "update"
 plugin/statement.blood	if engine is .Postgres && at_pair(bytes, at, '/', '*') {	if false {	nested comments end early
 plugin/statement.blood	byte == '\'' || byte == '"' || (	byte == '\'' || (	quoted names count as words
 plugin/helpers.blood	.Int(i) => .Real(i.to_f64()), _	_	SQLite's whole numbers don't fit a real column
-plugin/helpers.blood	text = text.replace(mark, marks)	text = match (try std.text.split_once(text, mark)) { .Ok(pair) => "${pair.before}$marks${pair.after}", .Err(_) => text.clone() }	a list used twice is filled in once
+plugin/helpers.blood	text = text.replace(mark, if marks == "" { "select null where false" } else { marks })	text = match (try std.text.split_once(text, mark)) { .Ok(pair) => "${pair.before}${if marks == "" { "select null where false" } else { marks }}${pair.after}", .Err(_) => text.clone() }	a list used twice is filled in once
 plugin/helpers.blood	{ "?${values.len()}" } else	{ "?1" } else	a list starts at the first parameter
-plugin/plan.blood	if slices > 0 && has_bare_mark(q.text, schema.engine) {	if false {	bare question marks are accepted beside a list
+plugin/plan.blood	if slices > 0 && marks(numbered.text, schema.engine).any({ m => !m.slice }) {	if false {	bare question marks are accepted beside a list
 plugin/plan.blood	if q.params[i].number.to_u64() != i + 1 {	if false {	parameters out of order are accepted
 plugin/plan.blood	slice_mark(c.name)	slice_mark(name)	a list is looked for by its Blood name
 plugin/plan.blood	&& !c.is_sqlc_slice, list	, list	a list of a nullable column is optional
@@ -59,3 +59,19 @@ plugin/statement.blood	|| replaces(words)	 	a replace behind `with` passes as a 
 plugin/statement.blood	(byte == '`' && !(engine is .Postgres))	false	names in backticks count as words
 plugin/statement.blood	if engine is .Postgres && at_pair	if at_pair	SQLite's comments nest
 plugin/naming.blood	 && !plural	 	SelectByIDs becomes select_by_i_ds
+plugin/helpers.blood	"select null where false"	"null"	`not in` an empty list finds nothing
+plugin/helpers.blood	select last_insert_id(0)	select 1	an insert that makes no id gives back an earlier one
+plugin/mysql.blood	if c.length == 1 { scalar("bool", .Bool) } else 	 	MySQL's booleans are integers
+plugin/mysql.blood	c.unsigned || 	 	unsigned columns are read as signed
+plugin/mysql.blood	c.length.to_i64() > values.fold	c.length.to_i64() < values.fold	enums pass for sets
+plugin/mysql.blood	if marks.len() != q.params.len() {	if false {	a parameter sqlc doesn't list is accepted
+plugin/mysql.blood	if marks[i].slice != c.is_sqlc_slice {	if false {	a list may land on another parameter
+plugin/mysql.blood	if !params[j].is_named_param || 	if 	a nameless parameter joins a named one
+plugin/mysql.blood	|| !same_type(params[j], c) {	{	one name may have two types
+plugin/mysql.blood	number = j + 1	number = number	a name used twice becomes two parameters
+plugin/plan.blood	if writes && schema.engine is .Mysql && q.columns.len() > 0 {	if false {	MySQL writes may return rows
+plugin/plan.blood	if !(schema.engine is .Mysql) { fail	if false { fail	`:execlastid` is accepted outside MySQL
+plugin/plan.blood	if schema.engine is .Mysql && is_set(	if false && is_set(	a set passes for an enum
+plugin/statement.blood	return bytes[at] == '#' ||	return	MySQL's # comments are read as SQL
+plugin/statement.blood	&& (at + 2 == bytes.len() || bytes[at + 2] <= ' ')	 	two minus signs open a comment in MySQL
+plugin/statement.blood	engine is .Mysql && quote != '`'	false	a backslash doesn't escape in MySQL
