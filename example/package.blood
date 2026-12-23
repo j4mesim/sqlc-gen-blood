@@ -1,0 +1,12 @@
+/// `library`: the generated code in use, and the tests that run every query against PostgreSQL.
+Package {
+    name: "library"
+    caps: [.Clock]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    test_deps: [
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+}

@@ -1,0 +1,65 @@
+/// Tells writes from reads, so layers such as `sql.ReadOnly` see a query for what it is.
+namespace sqlc_gen_blood
+
+/// Whether the statement can write: it is not a plain read, or a `with` in front of it holds a write.
+///
+/// A `select ... for update` behind a `with` counts as a write too. PostgreSQL refuses both in a read-only transaction.
+priv fn writes(text: str) -> bool {
+    let words = keywords(text)
+    if words.len() == 0 { return true }
+    match words[0] {
+        "select" | "values" | "table" | "show" | "explain" => false,
+        "with" => words.any { w => w == "insert" || w == "update" || w == "delete" || w == "merge" },
+        _ => true,
+    }
+}
+
+/// The bare words of `text` in lowercase, leaving out strings, quoted names and comments.
+priv fn keywords(text: str) -> Vec<str> {
+    let bytes: [u8] = text
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if byte == '\'' || byte == '"' {
+            at = after_quoted(bytes, at, byte)
+        } else if at_pair(bytes, at, '-', '-') {
+            while at < bytes.len() && bytes[at] != '\n' { at += 1 }
+        } else if at_pair(bytes, at, '/', '*') {
+            at = after_comment(bytes, at)
+        } else if is_word(byte) {
+            let word = ""
+            while at < bytes.len() && is_word(bytes[at]) {
+                word.push_byte(std.text.ascii_lower(bytes[at]))
+                at += 1
+            }
+            out.push(word)
+        } else { at += 1 }
+    }
+    out
+}
+
+priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
+
+priv fn at_pair(bytes: [u8], at: u64, first: u8, second: u8) -> bool {
+    at + 1 < bytes.len() && bytes[at] == first && bytes[at + 1] == second
+}
+
+/// A doubled quote reads as two strings side by side, which skips the same bytes.
+priv fn after_quoted(bytes: [u8], open: u64, quote: u8) -> u64 {
+    let at = open + 1
+    while at < bytes.len() && bytes[at] != quote { at += 1 }
+    at + 1
+}
+
+/// PostgreSQL's block comments nest.
+priv fn after_comment(bytes: [u8], open: u64) -> u64 {
+    let at = open + 2
+    let depth: u64 = 1
+    while at < bytes.len() && depth > 0 {
+        if at_pair(bytes, at, '/', '*') { depth += 1; at += 2 }
+        else if at_pair(bytes, at, '*', '/') { depth -= 1; at += 2 }
+        else { at += 1 }
+    }
+    at
+}

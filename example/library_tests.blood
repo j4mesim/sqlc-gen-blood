@@ -1,0 +1,226 @@
+/// Runs every generated query against the PostgreSQL that `DATABASE_URL` names. Each test starts from an empty database.
+namespace library
+
+priv const FIRST: str = "0b9d8a7c-0000-4000-8000-000000000001"
+priv const SECOND: str = "0b9d8a7c-0000-4000-8000-000000000002"
+
+/// Text that breaks a careless quoter: SQL, array and Blood syntax, and characters beyond ASCII.
+priv const AWKWARD: str = r#"a'b"c\d,{e} $1 $x ${y} NULL
+naïve 🩸"#
+
+priv fn database() -> sql.pg.PoolConfig needs { std.sys.Env } fails { sql.Error } {
+    let url = std.sys.Env.var("DATABASE_URL") ?? "postgres://postgres:postgres@127.0.0.1:5439/postgres?sslmode=disable"
+    sql.pg.PoolConfig.from_pg(pg.Config.from_url(url) catch { _ => fail .Usage })
+}
+
+priv fn empty() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("truncate author, book, archive.sample restart identity")?
+}
+
+priv fn uuid(text: str) -> Uuid fails { sql.Error } { Uuid.parse(text) ?? fail .Decode }
+
+priv fn add_author(name: str, bio: Option<str>) -> i64 needs { sql.Db } fails { sql.Error } {
+    queries.insert_author(queries.InsertAuthorParams { name: name.clone(), bio: bio.clone(), born: .Some("1929-10-21") })?.id
+}
+
+/// Every column filled, or only the required ones.
+priv fn book(id: Uuid, author_id: i64, title: str, full: bool) -> queries.InsertBookParams {
+    queries.InsertBookParams {
+        id: id.clone(),
+        author_id,
+        title: title.clone(),
+        genre: .NonFiction,
+        second_genre: if full { .Some(.r#Self) } else { .None },
+        r#type: "hardback",
+        r#match: full,
+        pages: 387,
+        shelf: if full { .Some(-32768) } else { .None },
+        price: "12.50",
+        rating: if full { .Some(0.1) } else { .None },
+        weight: if full { .Some(1.1f32) } else { .None },
+        cover: if full { .Some([0, 255, 92, 39]) } else { .None },
+        tags: if full { [AWKWARD.clone(), "", "NULL", "null"] } else { [] },
+        scores: if full { .Some([-2147483648, 0, 2147483647]) } else { .None },
+        metadata: "{\"a\": [1, null]}",
+        published_at: "1974-05-01 00:00:00+00",
+    }
+}
+
+test "a row comes back as it went in, with every column filled and with none that can be null" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        let author = add_author("Ursula", .None)?
+        for full in [true, false] {
+            let id = uuid(if full { FIRST } else { SECOND })?
+            let sent = book(id, author, if full { AWKWARD } else { "Plain" }, full)
+            queries.insert_book(sent)?
+            let got = queries.select_book(id)?
+            assert got.id == sent.id
+            assert got.author_id == sent.author_id
+            assert got.title == sent.title
+            assert got.genre == sent.genre
+            assert got.second_genre == sent.second_genre
+            assert got.r#type == sent.r#type
+            assert got.r#match == sent.r#match
+            assert got.pages == sent.pages
+            assert got.shelf == sent.shelf
+            assert got.price == sent.price
+            assert got.rating == sent.rating
+            assert got.weight == sent.weight
+            assert got.cover == sent.cover
+            assert got.tags == sent.tags
+            assert got.scores == sent.scores
+            assert got.metadata == sent.metadata
+            assert got.published_at == sent.published_at
+        }
+    } }
+}
+
+test "an array of each element type comes back as it went in" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        let sent = queries.InsertSampleParams {
+            sample: 1,
+            flags: [true, false],
+            numbers: [std.i64.MIN, 0, std.i64.MAX],
+            ratios: [0.1, -1.5e300, 5.0e-324],
+            blobs: [[], [0, 255, 92, 34]],
+            genres: [.Fiction, .r#Self, .NonFiction],
+        }
+        let got = queries.insert_sample(sent)?
+        assert got.flags == sent.flags
+        assert got.numbers == sent.numbers
+        assert got.ratios == sent.ratios
+        assert got.blobs == sent.blobs
+        assert got.genres == sent.genres
+    } }
+}
+
+test "joined rows keep both ids apart" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        let _ = add_author("Someone else", .None)?
+        let author = add_author("Ursula", .Some("Wrote about Anarres"))?
+        let id = uuid(FIRST)?
+        queries.insert_book(book(id, author, "The Dispossessed", true))?
+
+        let flat = queries.select_books_with_author()?
+        assert flat.len() == 1
+        assert flat[0].id == id
+        assert flat[0].id_2 == author
+        assert flat[0].author_name == "Ursula"
+        assert flat[0].bio == .Some("Wrote about Anarres")
+
+        let nested = queries.select_books_embedded()?
+        assert nested.len() == 1
+        assert nested[0].book == queries.select_book(id)?
+        assert nested[0].author == queries.select_author(author)?
+    } }
+}
+
+test "lists work as parameters, empty ones included" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        let ids = queries.insert_authors(["b", AWKWARD.clone(), "a"])?
+        assert ids == [1, 2, 3]
+        assert queries.select_author(2)?.name == AWKWARD
+        assert queries.insert_authors([])? == []
+
+        queries.insert_book(book(uuid(FIRST)?, 1, "One", true))?
+        queries.insert_book(book(uuid(SECOND)?, 1, "Two", false))?
+        let titles = [row.title.clone() for row in queries.select_books_by_genre([.NonFiction, .Fiction])?]
+        assert titles == ["One", "Two"]
+        assert queries.select_books_by_genre([.Fiction])?.len() == 0
+        assert queries.select_titles_on_shelves([-32768, 4])? == ["One"]
+        assert queries.select_titles_on_shelves([])? == []
+    } }
+}
+
+test "a write reports how many rows it changed, and a null parameter clears the column" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        let id = add_author("Ursula", .Some("bio"))?
+        assert queries.select_author_bio(id)? == .Some("bio")
+        assert queries.update_author_bio(queries.UpdateAuthorBioParams { bio: .None, id })? == 1
+        assert queries.update_author_bio(queries.UpdateAuthorBioParams { bio: .None, id: 999 })? == 0
+        assert queries.select_author_bio(id)? == .None
+        let other = add_author("Octavia", .Some("kin"))?
+        assert queries.select_author_bios()? == [.None, .Some("kin")]
+
+        queries.insert_book(book(uuid(FIRST)?, id, "One", true))?
+        assert queries.move_books(queries.MoveBooksParams { to_author: other, from_author: id })? == [uuid(FIRST)?]
+        assert queries.select_book(uuid(FIRST)?)?.author_id == other
+    } }
+}
+
+test "single values come back bare" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        let author = add_author("Ursula", .None)?
+        assert !queries.book_exists("One")?
+        queries.insert_book(book(uuid(FIRST)?, author, "One", true))?
+        queries.insert_book(book(uuid(SECOND)?, author, "Three", false))?
+        assert queries.book_exists("One")?
+        assert queries.select_longest_title()? == 5
+        assert queries.select_page_total()? == queries.SelectPageTotalRow { books: 2, pages: 774 }
+        assert queries.select_titles_like(.Some("T"))? == ["Three"]
+        assert queries.select_titles_like(.None)? == []
+        // An integer parameter sent as `bigint` finds no such function.
+        assert queries.select_title_starts(2)? == ["On", "Th"]
+        assert queries.echo_sql(AWKWARD)? == AWKWARD
+        for value in [0.1f64, -0.0, 1.0e300, 5.0e-324, 123456789.125] { assert queries.echo_double(value)? == value }
+        assert queries.echo_double(1.0 / 0.0)? == 1.0 / 0.0
+        assert queries.echo_double(-1.0 / 0.0)? == -1.0 / 0.0
+    } }
+}
+
+test "what doesn't fit the generated type is an error, not a guess" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        assert (try queries.select_author(1)) == .Err(sql.Error.NotFound)
+        // sqlc calls `max(...)::integer` never null, and over no rows it is.
+        assert (try queries.select_longest_title()) == .Err(sql.Error.Decode)
+        assert (try queries.select_names_with_null()) == .Err(sql.Error.Decode)
+        assert (try queries.select_matrix()) == .Err(sql.Error.Decode)
+        let _ = add_author("Ursula", .None)?
+        assert (try add_author("Ursula", .None)) == .Err(sql.Error.UniqueViolation)
+        assert queries.select_only_author()?.name == "Ursula"
+        let _ = add_author("Octavia", .None)?
+        assert (try queries.select_only_author()) == .Err(sql.Error.Decode)
+    } }
+}
+
+test "queries join the transaction around them" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        let undone = try sql.tx({ mut tx =>
+            provide { sql.InTx(tx.id()) } { let _ = add_author("Ursula", .None)? }
+            fail sql.Error.Usage
+        })
+        assert undone is .Err(_)
+        assert queries.select_author_bios()?.len() == 0
+        queries.delete_authors()?
+    } }
+}
+
+test "a read-only layer lets reads through and stops writes" {
+    provide { std.sys.Host } { provide { sql.pg.Open(database()?) } {
+        empty()?
+        let id = add_author("Ursula", .None)?
+        provide { sql.ReadOnly } {
+            assert queries.select_author(id)?.name == "Ursula"
+            assert (try add_author("Octavia", .None)) == .Err(sql.Error.Usage)
+            assert (try queries.move_books(queries.MoveBooksParams { to_author: id, from_author: id })) == .Err(sql.Error.Usage)
+        }
+    } }
+}
+
+test "a row with more or fewer values than the query was generated for is refused" {
+    provide { sql.Recorder(.Postgres) } {
+        for width in 0..4 {
+            sql.RecorderCtrl.push_rows(sql.Rows { columns: [], items: [sql.Record { vals: [sql.Val.Int(1) for _i in 0..width] }] })
+            let got = try queries.select_longest_title()
+            assert got == (if width == 1 { .Ok(1) } else { .Err(sql.Error.Decode) })
+        }
+    }
+}

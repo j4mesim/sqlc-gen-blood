@@ -1,0 +1,45 @@
+/// Speaks sqlc's process-plugin protocol: one `GenerateRequest` on stdin, one `GenerateResponse` on stdout. A refusal
+/// goes to stderr with exit status 1, and sqlc shows it to the user.
+namespace sqlc_gen_blood
+
+/// The request carries PostgreSQL's whole system catalog, which passes `proto`'s defaults for untrusted input.
+priv const LIMITS: proto.Options = proto.Options {
+    max_message_bytes: 1_073_741_824,
+    max_fields: 1_073_741_824,
+    discard_unknown: true,
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let response = try { respond(input.view_of())? } catch {
+        Refusal { why } => {
+            std.sys.Stdio.eprintln("sqlc-gen-blood: $why")
+            std.sys.Process.exit(1)
+            return
+        }
+    }
+    std.sys.Stdio.write_out(response)?
+}
+
+/// Why nothing was generated, in words for whoever ran sqlc.
+@derive(Eq, Show)
+pub struct Refusal { pub why: str }
+
+priv fn respond(input: [u8]) -> Vec<u8> fails { Refusal } {
+    let request = try { plugin.GenerateRequest.decode(input, LIMITS)? } catch {
+        e => fail Refusal { why: "stdin is not an sqlc GenerateRequest (${e}); sqlc runs this program, not you" }
+    }
+    plugin.GenerateResponse { files: generate(request)? }.encode()
+}
+
+/// The Blood files for `request`.
+pub fn generate(request: plugin.GenerateRequest) -> Vec<plugin.File> fails { Refusal } {
+    let engine = match request.settings { .Some(settings) => settings.engine.clone(), .None => "" }
+    if engine != "postgresql" {
+        fail Refusal { why: "engine \"$engine\" is not supported yet; only \"postgresql\" is" }
+    }
+    let options = Options.parse(request.plugin_options.view_of())?
+    let plan = Plan.of(request, options)?
+    write_files(plan)
+}

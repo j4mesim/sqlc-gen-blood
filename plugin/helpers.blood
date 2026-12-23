@@ -1,0 +1,128 @@
+/// Functions the generated files share. They are written out beside them, so a generated folder needs only `sql`.
+namespace sqlc_gen_blood
+
+priv struct Helper { priv call: str, priv text: str }
+
+/// The helpers `code` calls, and those they call in turn.
+priv fn used_helpers(code: str) -> str {
+    let kept: Vec<str> = []
+    let calls = code.clone()
+    // Each helper comes before the ones it calls.
+    for h in [
+        Helper { call: "sqlc_rows(", text: ROWS },
+        Helper { call: "sqlc_one(", text: ONE },
+        Helper { call: "sqlc_exec(", text: EXEC },
+        Helper { call: "sqlc_array(", text: ARRAY },
+        Helper { call: "sqlc_value(", text: VALUE },
+        Helper { call: "sqlc_list(", text: LIST },
+    ] {
+        if calls.contains(h.call) {
+            kept.push(h.text.clone())
+            calls.push(h.text)
+        }
+    }
+    std.text.join(kept, "\n")
+}
+
+priv const ROWS: str = r#"/// Every row of `text`, each checked to have `width` values.
+priv fn sqlc_rows(kind: sql.BatchKind, text: str, params: [sql.Val], id: u64, width: u64) -> std.Vec<sql.Record> needs { sql.Db } fails { sql.Error } {
+    match sql.Db.run(.Auto, kind, text, params, id)? {
+        .Rows { rows } => {
+            let sql.Rows { items, .. } = move rows
+            for row in items { if row.len() != width { fail .Decode } }
+            items
+        }
+        .Exec { .. } => fail .Internal,
+    }
+}
+"#
+
+priv const ONE: str = r#"/// The only row. No row is `NotFound`; more than one is `Decode`, as with `sql.query_one`.
+priv fn sqlc_one(move rows: std.Vec<sql.Record>) -> sql.Record fails { sql.Error } {
+    if rows.len() > 1 { fail .Decode }
+    rows.pop() catch { _ => fail .NotFound }
+}
+"#
+
+priv const EXEC: str = r#"/// Runs `text` and returns how many rows it changed.
+priv fn sqlc_exec(text: str, params: [sql.Val], id: u64) -> i64 needs { sql.Db } fails { sql.Error } {
+    match sql.Db.run(.Auto, .Exec, text, params, id)? {
+        .Exec { changes } => changes,
+        .Rows { .. } => fail .Internal,
+    }
+}
+"#
+
+priv const VALUE: str = r#"/// Sends numbers and booleans as untyped text, so PostgreSQL gives each parameter the type sqlc saw. The driver would call
+/// every integer a `bigint`, which an `integer` function argument refuses.
+priv fn sqlc_value(value: sql.Val) -> sql.Val {
+    match value {
+        .Bool(b) => .Text(if b { "true" } else { "false" }),
+        .Int(i) => .Text("$i"),
+        .Real(f) => .Text(if f != f { "NaN" } else if f - f != 0.0 { if f > 0.0 { "Infinity" } else { "-Infinity" } } else { "$f" }),
+        _ => value.clone(),
+    }
+}
+"#
+
+priv const ARRAY: str = r#"/// `items` as a PostgreSQL array literal.
+priv fn sqlc_array<T: sql.ToVal>(items: std.Vec<T>) -> sql.Val fails { sql.Error } {
+    let out = "{"
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        match sqlc_value(sql.ToVal.to_val(items[i])?) {
+            .Null => out.push("NULL"),
+            .Text(text) => out.push("\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\""),
+            .Bytes(bytes) => out.push("\"\\\\x${std.enc.hex_str(bytes.view_of())}\""),
+            _ => fail .Usage,
+        }
+    }
+    out.push("}")
+    .Text(out)
+}
+"#
+
+priv const LIST: str = r#"@derive(Copy)
+priv enum SqlcElement { Bool, Int, Real, Text, Bytes }
+
+/// The elements of a one-dimensional PostgreSQL array.
+priv fn sqlc_list<T: sql.FromVal>(value: sql.Val, element: SqlcElement) -> std.Vec<T> fails { sql.Error } {
+    let .Text(text) = value else { fail .Decode }
+    let bytes: [u8] = text
+    if bytes.len() < 2 || bytes[0] != '{' || bytes[bytes.len() - 1] != '}' { fail .Decode }
+    let end = bytes.len() - 1
+    let out: std.Vec<T> = []
+    let at: u64 = 1
+    while at < end {
+        let quoted = bytes[at] == '"'
+        if quoted { at += 1 }
+        let item: std.Vec<u8> = []
+        while at < end && bytes[at] != (if quoted { '"' } else { ',' }) {
+            // An unquoted brace opens a second dimension.
+            if !quoted && bytes[at] == '{' { fail .Decode }
+            if bytes[at] == '\\' { at += 1 }
+            item.push(bytes[at])
+            at += 1
+        }
+        if quoted { at += 1 }
+        let own = std.text.from_utf8(item) catch { _ => fail .Decode }
+        out.push(sql.FromVal.from_val(if !quoted && own == "NULL" { sql.Val.Null } else { sqlc_element(own, element)? })?)
+        // Past the comma.
+        at += 1
+    }
+    out
+}
+
+priv fn sqlc_element(text: str, element: SqlcElement) -> sql.Val fails { sql.Error } {
+    match element {
+        .Text => .Text(text.clone()),
+        .Bool => .Bool(text == "t"),
+        .Int => .Int(std.text.parse_i64(text) catch { _ => fail .Decode }),
+        .Real => .Real(std.num.parse_f64(text) catch { _ => fail .Decode }),
+        .Bytes => {
+            if !text.starts_with("\\x") { fail .Decode }
+            .Bytes(std.enc.hex_decode_vec(text[2..text.len()]) catch { _ => fail .Decode })
+        }
+    }
+}
+"#

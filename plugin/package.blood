@@ -1,0 +1,9 @@
+/// `sqlc-gen-blood`: an sqlc plugin that writes typed Blood for each query. It reads the request on stdin and answers
+/// on stdout, and touches nothing else.
+Package {
+    name: "sqlc_gen_blood"
+    entry: "sqlc_gen_blood.main"
+    deps: [
+        Dep { name: "proto", source: .Blood, caps: [] }
+    ]
+}

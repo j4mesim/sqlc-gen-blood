@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# build-and-test.sh builds the plugin, checks that example/generated is what it writes, and runs every generated query
+# against PostgreSQL.
+#
+#   bash scripts/build-and-test.sh                  the checks
+#   bash scripts/build-and-test.sh mutants [TEXT]   the same tests against each deliberate bug in scripts/mutants.txt,
+#                                                    or only those described with TEXT
+#
+# PostgreSQL is a throwaway container, or whatever DATABASE_URL names. Its tables are emptied.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$root/scripts/versions.sh"
+if ! has_blood || ! has_sqlc; then
+	echo "needs Blood $BLOOD_VERSION and sqlc $SQLC_VERSION: bash scripts/setup.sh" >&2
+	exit 1
+fi
+
+# A kept verdict would say what the database answered last time.
+export BLOOD_NO_VERDICT_CACHE=1
+export BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-60000}
+
+start_postgres() {
+	if [[ -n ${DATABASE_URL:-} ]]; then
+		psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 <"$root/example/schema.sql"
+		return
+	fi
+	container=$(docker run -d --rm -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:18-alpine)
+	trap 'docker stop -t 0 "$container" >/dev/null' EXIT
+	# The image starts a first server on its socket only, to initialise. Asking over TCP waits for the second.
+	until docker exec "$container" pg_isready -q -h 127.0.0.1; do sleep 0.2; done
+	docker exec -i "$container" psql -q -v ON_ERROR_STOP=1 -U postgres <"$root/example/schema.sql"
+	DATABASE_URL="postgres://postgres:postgres@$(docker port "$container" 5432/tcp)/postgres?sslmode=disable"
+	export DATABASE_URL
+}
+
+# build FOLDER: builds the plugin of the checkout in FOLDER.
+build() (
+	cd "$1"
+	mkdir -p target
+	blood pkg fetch
+	blood build sqlc_gen_blood.main --release -o target/sqlc-gen-blood
+)
+
+# A debug build of the tests doesn't link against Blood 0.0.19's precompiled std outside Blood's own repo.
+run_tests() (
+	cd "$1"
+	blood check && blood test --release
+)
+
+case ${1:-all} in
+all)
+	build "$root"
+	(cd "$root/example" && sqlc diff)
+	start_postgres
+	run_tests "$root"
+	;;
+mutants)
+	start_postgres
+	copy=$(mktemp -d)
+	missed=0
+	total=0
+	# checkout FOLDER: copies the working tree, without what git ignores.
+	checkout() {
+		mkdir -p "$1"
+		git -C "$root" ls-files -z --cached --others --exclude-standard | (cd "$root" && xargs -0 cp --parents -t "$1")
+	}
+	# Without a bug the copy has to pass, or every bug below would look caught.
+	checkout "$copy/none"
+	if ! { build "$copy/none" && (cd "$copy/none/example" && sqlc generate) && run_tests "$copy/none"; } >"$copy/none.log" 2>&1; then
+		echo "the tests fail before any bug is added" >&2
+		cat "$copy/none.log" >&2
+		exit 1
+	fi
+	while IFS=$'\t' read -r file from to why; do
+		[[ -z $file || $file == \#* || $why != *"${2:-}"* ]] && continue
+		total=$((total + 1))
+		checkout "$copy/$total"
+		target=$copy/$total/$file
+		text=$(<"$target")
+		if [[ $text != *"$from"* ]]; then
+			echo "STALE   $why: \`$from\` is not in $file" >&2
+			exit 1
+		fi
+		printf '%s\n' "${text/"$from"/"$to"}" >"$target"
+		if ! build "$copy/$total" >"$copy/$total.log" 2>&1; then
+			echo "BROKEN  $why: the plugin no longer compiles" >&2
+			cat "$copy/$total.log" >&2
+			exit 1
+		fi
+		# The generated text changing isn't counted: only a failing compile or test shows that the bug matters.
+		if (cd "$copy/$total/example" && sqlc generate) >>"$copy/$total.log" 2>&1 && run_tests "$copy/$total" >>"$copy/$total.log" 2>&1; then
+			echo "MISSED  $why"
+			missed=$((missed + 1))
+		else
+			echo "caught  $why"
+		fi
+	done <"$root/scripts/mutants.txt"
+	echo "$((total - missed)) of $total caught; logs in $copy"
+	[[ $missed == 0 ]]
+	;;
+*)
+	echo "usage: build-and-test.sh [mutants [TEXT]]" >&2
+	exit 2
+	;;
+esac

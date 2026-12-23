@@ -1,0 +1,76 @@
+/// Turns SQL names into Blood names.
+namespace sqlc_gen_blood
+
+/// Words Blood won't accept as a plain name. `sql` and `std` aren't keywords, but a parameter with either name would hide
+/// the namespace the generated body calls.
+priv const KEYWORDS: [str; 67] = [
+    "Self", "String", "Substring", "_", "all", "any", "as", "assert", "break", "buf", "bundle", "catch", "const",
+    "continue", "copy", "default", "defer", "dyn", "else", "ensures", "enum", "errdefer", "extern", "fail", "fails",
+    "false", "fn", "for", "fork", "from", "if", "impl", "in", "is", "layer", "let", "linear", "loop", "match", "move",
+    "mut", "namespace", "needs", "priv", "provide", "pub", "quote", "race", "recur", "region", "requires", "return",
+    "scope", "self", "service", "shareable", "simd", "struct", "suspends", "test", "trait", "true", "try", "type",
+    "view", "where", "while",
+]
+
+/// `name` as Blood source, escaped when it is a keyword.
+priv fn escaped(name: str) -> str {
+    for keyword in KEYWORDS { if keyword == name { return "r#$name" } }
+    name.clone()
+}
+
+/// A dotted path as Blood source.
+priv fn escaped_path(path: str) -> str { std.text.join([escaped(segment) for segment in path.split(".")], ".") }
+
+priv fn is_ident(name: str) -> bool { name != "" && name != "_" && name == ident(name) }
+
+/// `name` with every character Blood doesn't allow replaced by `_`.
+priv fn ident(name: str) -> str {
+    let out = ""
+    let bytes: [u8] = name
+    for byte in bytes { out.push_byte(if std.text.is_ascii_alnum(byte) { byte } else { '_' }) }
+    if out != "" && std.text.is_ascii_digit(out.byte(0)) { "_$out" } else { out }
+}
+
+/// `book_genre`, `book-genre` and `BookGenre` become `BookGenre`.
+priv fn type_name(name: str) -> str {
+    let out = ""
+    let start = true
+    let bytes: [u8] = name
+    for byte in bytes {
+        if !std.text.is_ascii_alnum(byte) { start = true; continue }
+        out.push_byte(if start { std.text.ascii_upper(byte) } else { byte })
+        start = false
+    }
+    ident(out)
+}
+
+/// `GetURLByID` becomes `get_url_by_id`.
+priv fn value_name(name: str) -> str {
+    let from = ident(name)
+    let out = ""
+    for i in 0..from.len() {
+        let byte = from.byte(i)
+        if std.text.is_ascii_upper(byte) && i > 0 {
+            let before = from.byte(i - 1)
+            let starts_word = i + 1 < from.len() && std.text.is_ascii_lower(from.byte(i + 1))
+            if before != '_' && (!std.text.is_ascii_upper(before) || starts_word) { out.push("_") }
+        }
+        out.push_byte(std.text.ascii_lower(byte))
+    }
+    out
+}
+
+/// Makes each name in a list its own: a second `id` becomes `id_2`, as in sqlc's Go.
+priv fn distinct(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names {
+        let candidate = name.clone()
+        let n: u64 = 2
+        while out.contains(candidate) || (n > 2 && names.contains(candidate)) {
+            candidate = "${name}_$n"
+            n += 1
+        }
+        out.push(candidate)
+    }
+    out
+}
