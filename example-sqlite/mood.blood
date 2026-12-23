@@ -1,0 +1,20 @@
+/// SQLite has no enums. `sqlc.yaml` gives the `mood` column this type, and the generated code calls these two conversions.
+namespace journal
+
+@derive(Copy, Eq, Show)
+pub enum Mood { Calm, Restless }
+
+impl sql.ToVal for Mood {
+    fn to_val(v: Mood) -> sql.Val fails { sql.Error } { .Text(match v { .Calm => "calm", .Restless => "restless" }) }
+}
+
+impl sql.FromVal for Mood {
+    fn from_val(v: sql.Val) -> Mood fails { sql.Error } {
+        let .Text(text) = v else { fail .Decode }
+        match text {
+            "calm" => .Calm,
+            "restless" => .Restless,
+            _ => fail .Decode,
+        }
+    }
+}

@@ -1,0 +1,12 @@
+/// `journal`: the code generated for SQLite, and the tests that run every query in memory.
+Package {
+    name: "journal"
+    caps: [.Clock]
+    test_caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    test_deps: [
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

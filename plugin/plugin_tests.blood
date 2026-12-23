@@ -38,12 +38,44 @@ test "a query it can't support is refused by name" {
     assert refusal_of(query("Search", ":many", [column("document", "tsvector")])).contains("db_type: tsvector")
     assert refusal_of(query("Matrix", ":one", [plugin.Column { is_array: true, array_dims: 2, ..column("m", "int4") }])).contains("2 array dimensions")
     assert refusal_of(query("Slice", ":one", [plugin.Column { is_sqlc_slice: true, ..column("ids", "int4") }])).contains("sqlc.slice")
+    assert refusal_of(query("Untyped", ":one", [column("v", "any")])).contains("can't tell the type of `v`")
     assert refusal_of(query("Fine", ":one", [column("n", "int4")])) == ""
 }
 
 test "a database it doesn't know is refused" {
     let mysql = plugin.GenerateRequest { settings: .Some(plugin.Settings { engine: "mysql" }), ..request(OPTIONS, [], [], []) }
     assert refusal(mysql).contains("engine \"mysql\"")
+}
+
+/// `text` as SQLite's only query, with `params` numbered from one.
+priv fn sqlite_query(text: str, params: Vec<plugin.Column>) -> plugin.GenerateRequest {
+    let numbered = [plugin.Parameter { number: (i + 1).to_i32(), column: .Some(params[i].clone()) } for i in 0..params.len()]
+    let q = plugin.Query { text: text.clone(), params: numbered, ..query("Find", ":exec", []) }
+    plugin.GenerateRequest { settings: .Some(plugin.Settings { engine: "sqlite" }), ..request(OPTIONS, [q], [], []) }
+}
+
+test "a SQLite list beside a parameter without a number is refused, as neither could say which value is whose" {
+    let ids = plugin.Column { is_sqlc_slice: true, ..column("ids", "integer") }
+    let name = column("name", "text")
+    assert refusal(sqlite_query("delete from t where id in (/*SLICE:ids*/?) and name = ?", [ids.clone(), name.clone()])).contains("name every parameter")
+    assert refusal(sqlite_query("delete from t where id in (/*SLICE:ids*/?) and name = ?2", [ids.clone(), name.clone()])) == ""
+    assert refusal(sqlite_query("delete from t where name = ?", [name.clone()])) == ""
+    let swapped = sqlite_query("delete from t where name = ?2 and id = ?1", [name.clone(), ids.clone()])
+    let q = plugin.Query { params: [swapped.queries[0].params[1].clone(), swapped.queries[0].params[0].clone()], ..swapped.queries[0].clone() }
+    assert refusal(plugin.GenerateRequest { queries: [q], ..swapped.clone() }).contains("out of order")
+}
+
+test "a question mark in a string, quoted name or comment is not a parameter" {
+    assert !has_bare_mark("select '?', \"?\", `?`, ?1 /* ? */ -- ?", .Sqlite)
+    assert has_bare_mark("select '?' = ?", .Sqlite)
+}
+
+test "SQLite types are known by their first word, in any case" {
+    for name in ["INTEGER", "bigint", "int"] { assert sqlite_scalar(name) == scalar("i64", .Int) }
+    for name in ["VARCHAR(200)", "text", "datetime"] { assert sqlite_scalar(name) == scalar("str", .Text) }
+    for name in ["decimal(10, 2)", "REAL"] { assert sqlite_scalar(name) == scalar("f64", .Real) }
+    assert sqlite_scalar("boolean") == scalar("bool", .Bool)
+    assert sqlite_scalar("geometry") == .None
 }
 
 test "options that are missing, misspelled or half filled in are refused" {
@@ -71,7 +103,7 @@ test "a column override beats a type override, and only touches its own column" 
 
 /// The type that a query returning `columns` gives back.
 priv fn returned(move columns: Vec<plugin.Column>, table: plugin.Table) -> str fails { Refusal } {
-    let plan = Plan.of(request(OPTIONS, [query("Get", ":one", columns)], [table.clone()], []), Options.parse(std.bytes.of_str(OPTIONS).view_of())?)?
+    let plan = Plan.of(request(OPTIONS, [query("Get", ":one", columns)], [table.clone()], []), .Postgres, Options.parse(std.bytes.of_str(OPTIONS).view_of())?)?
     match plan.queries[0].returned { .Row { record, .. } => record.clone(), _ => "" }
 }
 
@@ -112,6 +144,9 @@ test "a type outside the default schema carries its schema's name" {
 
 test "names become Blood names" {
     assert value_name("GetURLByID") == "get_url_by_id"
+    assert value_name("SelectByIDs") == "select_by_ids"
+    assert value_name("IDsOfURLs_2") == "ids_of_urls_2"
+    assert value_name("GetIDSet") == "get_id_set"
     assert value_name("UpdatePublicJWK") == "update_public_jwk"
     assert value_name("already_snake") == "already_snake"
     assert type_name("non-fiction") == "NonFiction"
@@ -126,13 +161,18 @@ test "columns without a usable name are numbered" {
 }
 
 test "reads and writes are told apart by the statement, not by what its strings say" {
-    assert !writes("select 1")
-    assert !writes("-- insert\n/* delete /* nested */ update */ SELECT 'insert'")
-    assert !writes("with a as (select 'delete', \"update\" from t) select * from a")
-    assert writes("insert into t values (1)")
-    assert writes("WITH a AS (DELETE FROM t RETURNING *) SELECT * FROM a")
-    assert writes("with a as (select 'it''s') update t set n = 1")
-    assert writes("")
+    assert !writes("select 1", .Postgres)
+    assert !writes("-- insert\n/* delete /* nested */ update */ SELECT 'insert'", .Postgres)
+    assert !writes("with a as (select 'delete', \"update\" from t) select * from a", .Postgres)
+    assert writes("insert into t values (1)", .Postgres)
+    assert writes("WITH a AS (DELETE FROM t RETURNING *) SELECT * FROM a", .Postgres)
+    assert writes("with a as (select 'it''s') update t set n = 1", .Postgres)
+    assert writes("", .Postgres)
+    // Only PostgreSQL's comments nest, and only it has no backtick quotes.
+    assert writes("with a as (select 1) /* /* */ delete from t", .Sqlite)
+    assert !writes("with a as (select `delete` from t) select * from a", .Sqlite)
+    assert writes("with a as (select 1) replace into t select * from a", .Sqlite)
+    assert !writes("with a as (select replace('a', 'b', 'c')) select * from a", .Sqlite)
 }
 
 test "SQL and enum values survive as string literals" {

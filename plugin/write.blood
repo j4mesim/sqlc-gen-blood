@@ -9,14 +9,14 @@ priv fn write_files(plan: Plan) -> Vec<plugin.File> {
     let sources: Vec<str> = []
     for q in plan.queries { if !sources.contains(q.source) { sources.push(q.source.clone()) } }
     for source in sources {
-        let body = std.text.join([write_query(q) for q in plan.queries if q.source == source], "\n")
+        let body = std.text.join([write_query(q, plan.engine) for q in plan.queries if q.source == source], "\n")
         bodies.push(body)
         out.push(file(plan, "$source.blood", "from $source", body))
     }
     if plan.enums.len() + plan.tables.len() > 0 {
         let types: Vec<str> = []
         for e in plan.enums { types.push(write_enum(e)) }
-        for t in plan.tables { types.push(write_record(t)) }
+        for t in plan.tables { types.push(write_record(t, plan.engine)) }
         let body = std.text.join(types, "\n")
         bodies.push(body)
         out.push(file(plan, "models.blood", "from the schema", body))
@@ -36,7 +36,7 @@ priv fn write_enum(e: EnumType) -> str {
     let out = doc(e.doc, "")
     out.push("@derive(Copy, Eq, Show)\npub enum $name {\n")
     for v in e.variants { out.push("    ${escaped(v.name)},\n") }
-    out.push("}\n\n/// The value as PostgreSQL spells it.\npub fn $name.text(value: $name) -> str {\n    match value {\n")
+    out.push("}\n\n/// The value as the database spells it.\npub fn $name.text(value: $name) -> str {\n    match value {\n")
     for v in e.variants { out.push("        .${escaped(v.name)} => ${literal(v.text)},\n") }
     out.push("    }\n}\n\nimpl sql.ToVal for $name {\n    fn to_val(v: $name) -> sql.Val fails { sql.Error } { .Text(v.text()) }\n}\n\n")
     out.push("impl sql.FromVal for $name {\n    fn from_val(v: sql.Val) -> $name fails { sql.Error } {\n")
@@ -46,7 +46,7 @@ priv fn write_enum(e: EnumType) -> str {
     out
 }
 
-priv fn write_record(r: Record) -> str {
+priv fn write_record(r: Record, engine: Engine) -> str {
     let name = escaped(r.name)
     let out = doc(r.doc, "")
     out.push("@derive(Eq, Show)\npub struct $name {\n")
@@ -61,7 +61,7 @@ priv fn write_record(r: Record) -> str {
     for cell in r.cells {
         match cell {
             .Value(field) => {
-                out.push("        ${escaped(field.name)}: ${read_value(field, "row.vals[at + $at]")},\n")
+                out.push("        ${escaped(field.name)}: ${read_value(field, "row.vals[at + $at]", engine)},\n")
                 at += 1
             }
             .Nested { name: nested, record, width } => {
@@ -77,7 +77,7 @@ priv fn write_record(r: Record) -> str {
 /// The function that reads a record. Its prefix keeps it clear of functions named after queries.
 priv fn reader(record: str) -> str { "sqlc_read_$record" }
 
-priv fn write_query(q: Query) -> str {
+priv fn write_query(q: Query, engine: Engine) -> str {
     let out = ""
     let takes_struct = q.params.len() > 1
     if takes_struct {
@@ -85,12 +85,17 @@ priv fn write_query(q: Query) -> str {
         for p in q.params { out.push("    pub ${escaped(p.name)}: ${type_text(p)},\n") }
         out.push("}\n\n")
     }
-    if q.returned is .Row { own: .Some(r), .. } { out.push("${write_record(r)}\n") }
+    if q.returned is .Row { own: .Some(r), .. } { out.push("${write_record(r, engine)}\n") }
 
     let params = if takes_struct { "params: ${escaped(q.params_type())}" }
         else { std.text.join(["${argument(p.name)}: ${type_text(p)}" for p in q.params], ", ") }
-    let bound = [bind_value(p, if takes_struct { "params.${escaped(p.name)}" } else { argument(p.name) }) for p in q.params]
-    let values = if takes_struct { "\n        ${std.text.join(bound, ",\n        ")},\n    " } else { std.text.join(bound, "") }
+    let sources = [if takes_struct { "params.${escaped(p.name)}" } else { argument(p.name) } for p in q.params]
+    let bound = [bind_value(q.params[i], sources[i], engine) for i in 0..q.plain]
+    let values = if takes_struct && bound.len() > 0 { "\n        ${std.text.join(bound, ",\n        ")},\n    " } else { std.text.join(bound, "") }
+    let slices: Vec<str> = []
+    for i in 0..q.params.len() {
+        if q.params[i].list is .Slice { mark } { slices.push("    sqlc_slice(mut sqlc_text, ${literal(mark)}, ${sources[i]}, mut sqlc_values)?\n") }
+    }
     let returns = match q.returned {
         .Nothing => "",
         .Count => " -> i64",
@@ -98,15 +103,19 @@ priv fn write_query(q: Query) -> str {
         .Row { record, many, .. } => " -> ${listed(escaped(record), many)}",
     }
     let kind = if q.writes { ".Returning" } else { ".Query" }
-    let call = "${text_const(q)}, [$values], ${statement_id(q.text)}"
+    // With a slice the text changes from call to call, so the driver isn't asked to remember it.
+    let call = if slices.len() == 0 { "${text_const(q)}, [$values], ${statement_id(q.text)}" } else { "sqlc_text, sqlc_values.view_of(), 0" }
 
     out.push("priv const ${text_const(q)}: str = ${raw_literal(q.text)}\n\n${doc(q.doc, "")}")
     out.push("pub fn ${escaped(q.function())}($params)$returns needs { sql.Db } fails { sql.Error } {\n")
+    if slices.len() > 0 {
+        out.push("    let sqlc_text = ${text_const(q)}.clone()\n    let sqlc_values: std.Vec<sql.Val> = [$values]\n${std.text.join(slices, "")}")
+    }
     match q.returned {
         .Nothing => out.push("    let _ = sqlc_exec($call)?\n"),
         .Count => out.push("    sqlc_exec($call)?\n"),
         .Value { field, many } => {
-            let read = read_value(field, "row.vals[0]")
+            let read = read_value(field, "row.vals[0]", engine)
             out.push(if many { "    [$read for row in sqlc_rows($kind, $call, 1)?]\n" }
                 else { "    let row = sqlc_one(sqlc_rows($kind, $call, 1)?)?\n    $read\n" })
         }
@@ -128,19 +137,26 @@ priv fn text_const(q: Query) -> str { "SQLC_${std.text.ascii_upper_str(q.functio
 priv fn listed(of: str, many: bool) -> str { if many { "std.Vec<$of>" } else { of.clone() } }
 
 priv fn type_text(f: Field) -> str {
-    let one = if f.list { "std.Vec<${f.scalar.name}>" } else { f.scalar.name.clone() }
+    let one = if !(f.list is .No) { "std.Vec<${f.scalar.name}>" } else { f.scalar.name.clone() }
     if f.optional { "std.Option<$one>" } else { one }
 }
 
-priv fn read_value(f: Field, from: str) -> str {
-    if !f.list { return "sql.FromVal.from_val($from)?" }
+priv fn read_value(f: Field, from: str, engine: Engine) -> str {
+    if f.list is .No {
+        let float = f.scalar.name == "f64" || f.scalar.name == "f32"
+        return if float && engine is .Sqlite { "sql.FromVal.from_val(sqlc_real($from))?" } else { "sql.FromVal.from_val($from)?" }
+    }
     // `Element` shows as `Element.Int`, and the generated code has its own copy named `SqlcElement`.
     let read = "sqlc_list($from, Sqlc${f.scalar.element})?"
     if f.optional { "if $from.is_null() { .None } else { .Some($read) }" } else { read }
 }
 
-priv fn bind_value(f: Field, from: str) -> str {
-    if !f.list { return "sqlc_value(sql.ToVal.to_val($from)?)" }
+priv fn bind_value(f: Field, from: str, engine: Engine) -> str {
+    // A slice's own number stays unused; its items are numbered after every other parameter.
+    if f.list is .Slice { .. } { return ".Null" }
+    if f.list is .No {
+        return if engine is .Postgres { "sqlc_value(sql.ToVal.to_val($from)?)" } else { "sql.ToVal.to_val($from)?" }
+    }
     if f.optional { "match $from { .Some(list) => sqlc_array(list)?, .None => .Null }" } else { "sqlc_array($from)?" }
 }
 

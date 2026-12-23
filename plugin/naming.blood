@@ -44,7 +44,7 @@ priv fn type_name(name: str) -> str {
     ident(out)
 }
 
-/// `GetURLByID` becomes `get_url_by_id`.
+/// `GetURLByID` becomes `get_url_by_id`, and `GetByIDs` becomes `get_by_ids`.
 priv fn value_name(name: str) -> str {
     let from = ident(name)
     let out = ""
@@ -52,7 +52,8 @@ priv fn value_name(name: str) -> str {
         let byte = from.byte(i)
         if std.text.is_ascii_upper(byte) && i > 0 {
             let before = from.byte(i - 1)
-            let starts_word = i + 1 < from.len() && std.text.is_ascii_lower(from.byte(i + 1))
+            let plural = i + 1 < from.len() && from.byte(i + 1) == 's' && (i + 2 == from.len() || !std.text.is_ascii_lower(from.byte(i + 2)))
+            let starts_word = i + 1 < from.len() && std.text.is_ascii_lower(from.byte(i + 1)) && !plural
             if before != '_' && (!std.text.is_ascii_upper(before) || starts_word) { out.push("_") }
         }
         out.push_byte(std.text.ascii_lower(byte))

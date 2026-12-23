@@ -1,0 +1,178 @@
+/// Runs every generated query against a SQLite database in memory. Each test gets its own.
+namespace journal
+
+/// Text that breaks a careless quoter: SQL, JSON and Blood syntax, sqlc's own marker, and characters beyond ASCII.
+priv const AWKWARD: str = r#"a'b"c\d,{e} ?1 $x ${y} NULL /*SLICE:ids*/?
+naïve 🩸"#
+
+priv fn create() needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    sql.exec_script(std.sys.Fs.read_text("example-sqlite/schema.sql") catch { _ => fail .Usage })?
+}
+
+/// Every column filled, or only the required ones.
+priv fn entry(id: i64, writer_id: i64, title: str, full: bool) -> queries.InsertEntryParams {
+    queries.InsertEntryParams {
+        id,
+        writer_id,
+        title: title.clone(),
+        mood: if full { .Restless } else { .Calm },
+        pinned: full,
+        price: if full { 12.5 } else { 3.0 },
+        rating: if full { .Some(0.1) } else { .None },
+        photo: if full { .Some([0, 255, 92, 39]) } else { .None },
+        tags: if full { "[\"sea\", \"rain\"]" } else { "[]" },
+        written_at: "1974-05-01 00:00:00",
+        edited_at: if full { .Some("1974-05-02T10:00:00Z") } else { .None },
+    }
+}
+
+/// Writers 1 and 2; entries 1 "One" (full, by 1), 2 "Two" (by 1) and 3 "Three" (by 2).
+priv fn fill() needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    create()?
+    let _ = queries.insert_writer(queries.InsertWriterParams { name: "Ursula", bio: .Some("bio") })?
+    let _ = queries.insert_writer(queries.InsertWriterParams { name: "Octavia", bio: .None })?
+    let _ = queries.insert_entry(entry(1, 1, "One", true))?
+    let _ = queries.insert_entry(entry(2, 1, "Two", false))?
+    let _ = queries.insert_entry(entry(3, 2, "Three", false))?
+}
+
+test "a row comes back as it went in, with every column filled and with none that can be null" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        create()?
+        let writer = queries.insert_writer(queries.InsertWriterParams { name: AWKWARD.clone(), bio: .None })?
+        assert writer == queries.Writer { id: 1, name: AWKWARD.clone(), bio: .None }
+        for full in [true, false] {
+            let id: i64 = if full { std.i64.MAX } else { -5 }
+            let sent = entry(id, 1, if full { AWKWARD } else { "Plain" }, full)
+            let returned = queries.insert_entry(sent)?
+            let got = queries.select_entry(id)?
+            assert returned == got
+            assert got.id == sent.id
+            assert got.writer_id == sent.writer_id
+            assert got.title == sent.title
+            assert got.mood == sent.mood
+            assert got.pinned == sent.pinned
+            assert got.price == sent.price
+            assert got.rating == sent.rating
+            assert got.photo == sent.photo
+            assert got.tags == sent.tags
+            assert got.written_at == sent.written_at
+            assert got.edited_at == sent.edited_at
+        }
+    } }
+}
+
+test "a list goes in wherever the query names it, beside other parameters" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        fill()?
+        assert queries.select_titles_by_ids([3, 1, 99])? == ["One", "Three"]
+        assert queries.select_titles_except([3, 1])? == ["Two"]
+        assert queries.select_titles_rated([0.1])? == ["One"]
+        // 2 is both an entry, left out by its title, and the writer of entry 3.
+        let search = queries.SearchEntriesParams { min_price: 1.0, entry_ids: [2], except_title: "Two", moods: [.Restless, .Calm], max_rows: 10 }
+        assert queries.search_entries(search)? == [3]
+        assert queries.search_entries(queries.SearchEntriesParams { entry_ids: [1, 2], ..search.clone() })? == [1, 3]
+        assert queries.search_entries(queries.SearchEntriesParams { entry_ids: [1, 2], max_rows: 1, ..search.clone() })? == [1]
+        assert queries.search_entries(queries.SearchEntriesParams { entry_ids: [1, 2], moods: [.Calm], ..search.clone() })? == [3]
+        assert queries.search_entries(queries.SearchEntriesParams { entry_ids: [1, 2], min_price: 5.0, ..search.clone() })? == [1]
+        assert queries.pin_entries(queries.PinEntriesParams { pinned: true, ids: [2, 3, 99] })? == 2
+        assert queries.select_entry(2)?.pinned
+    } }
+}
+
+test "with an empty list, `in` finds nothing and `not in` finds everything" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        fill()?
+        assert queries.select_titles_by_ids([])? == []
+        assert queries.select_titles_except([])? == ["One", "Two", "Three"]
+        assert queries.pin_entries(queries.PinEntriesParams { pinned: true, ids: [] })? == 0
+        assert queries.search_entries(queries.SearchEntriesParams { min_price: 0.0, entry_ids: [1], except_title: "", moods: [], max_rows: 10 })? == []
+    } }
+}
+
+test "a whole number in a real column or sum is still a real" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        fill()?
+        // 3.0 is stored in a `decimal` column as the integer 3.
+        assert queries.select_entry(2)?.price == 3.0
+        assert queries.select_totals()? == queries.SelectTotalsRow { entries: 3, total: .Some(18.5), mean: .Some(18.5 / 3.0), last_title: "Two" }
+        sql.exec_script("delete from entry where id = 1")?
+        assert queries.select_totals()? == queries.SelectTotalsRow { entries: 2, total: .Some(6.0), mean: .Some(3.0), last_title: "Two" }
+    } }
+}
+
+test "joined rows keep both ids apart" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        fill()?
+        let flat = queries.select_entries_with_writer()?
+        assert flat.len() == 3
+        assert flat[2] == queries.SelectEntriesWithWriterRow { id: 3, id_2: .Some(2), writer_name: .Some("Octavia"), bio: .None }
+        let nested = queries.select_entries_embedded()?
+        assert nested.len() == 3
+        assert nested[0].entry == queries.select_entry(1)?
+        assert nested[0].writer == queries.select_writer(1)?
+        assert nested[2].writer == queries.select_writer(2)?
+    } }
+}
+
+test "one parameter may be used twice, and SQLite's own functions work" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        fill()?
+        assert queries.select_titles_like(.Some("T"))? == ["Two", "Three"]
+        assert queries.select_titles_like(.Some("e"))? == ["One", "Three"]
+        assert queries.select_titles_like(.None)? == []
+        assert queries.select_titles_first_tagged("sea")? == ["One"]
+        for value in [0.1f64, 2.0, -0.0, 1.0e300, 5.0e-324, 123456789.125] { assert queries.echo_double(value)? == value }
+    } }
+}
+
+test "a write reports how many rows it changed" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        create()?
+        assert queries.insert_writer_or_ignore("Ursula")? == 1
+        assert queries.insert_writer_or_ignore("Ursula")? == 0
+        let replaced = queries.replace_writer(queries.ReplaceWriterParams { id: 1, name: "Octavia", bio: .Some("kin") })?
+        assert replaced == queries.Writer { id: 1, name: "Octavia", bio: .Some("kin") }
+        assert queries.select_names()? == ["Octavia"]
+        queries.delete_writers()?
+        assert queries.select_names()? == []
+    } }
+}
+
+test "what doesn't fit the generated type is an error, not a guess" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        create()?
+        assert (try queries.select_writer(1)) == .Err(sql.Error.NotFound)
+        // sqlc calls `cast(max(...) as text)` never null, and over no rows it is.
+        assert (try queries.select_last_title()) == .Err(sql.Error.Decode)
+        let _ = queries.insert_writer(queries.InsertWriterParams { name: "Ursula", bio: .None })?
+        assert (try queries.insert_writer(queries.InsertWriterParams { name: "Ursula", bio: .None })) == .Err(sql.Error.UniqueViolation)
+        assert (try queries.insert_entry(entry(1, 99, "Nobody's", true))) == .Err(sql.Error.ForeignKeyViolation)
+        let _ = queries.insert_entry(entry(1, 1, "One", true))?
+        assert queries.select_only_entry()? == "One"
+        let _ = queries.insert_entry(entry(2, 1, "Two", true))?
+        assert (try queries.select_only_entry()) == .Err(sql.Error.Decode)
+        // SQLite stores whatever it is given, whatever the column says.
+        sql.exec_script("update entry set price = 'free' where id = 1")?
+        assert (try queries.select_entry(1)) == .Err(sql.Error.Decode)
+        sql.exec_script("update entry set mood = 'bored' where id = 2")?
+        assert (try queries.select_entry(2)) == .Err(sql.Error.Decode)
+    } }
+}
+
+test "queries join the transaction around them, and a read-only layer stops writes" {
+    provide { std.sys.Host } { provide { sql.sqlite.Memory } {
+        create()?
+        let undone = try sql.tx({ mut tx =>
+            provide { sql.InTx(tx.id()) } { let _ = queries.insert_writer_or_ignore("Ursula")? }
+            fail sql.Error.Usage
+        })
+        assert undone is .Err(_)
+        assert queries.select_names()? == []
+        provide { sql.ReadOnly } {
+            assert queries.select_names()? == []
+            assert (try queries.insert_writer(queries.InsertWriterParams { name: "Ursula", bio: .None })) == .Err(sql.Error.Usage)
+            assert (try queries.replace_writer(queries.ReplaceWriterParams { id: 1, name: "Ursula", bio: .None })) == .Err(sql.Error.Usage)
+        }
+    } }
+}

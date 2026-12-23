@@ -15,6 +15,8 @@ priv fn used_helpers(code: str) -> str {
         Helper { call: "sqlc_array(", text: ARRAY },
         Helper { call: "sqlc_value(", text: VALUE },
         Helper { call: "sqlc_list(", text: LIST },
+        Helper { call: "sqlc_real(", text: REAL },
+        Helper { call: "sqlc_slice(", text: SLICE },
     ] {
         if calls.contains(h.call) {
             kept.push(h.text.clone())
@@ -124,5 +126,23 @@ priv fn sqlc_element(text: str, element: SqlcElement) -> sql.Val fails { sql.Err
             .Bytes(std.enc.hex_decode_vec(text[2..text.len()]) catch { _ => fail .Decode })
         }
     }
+}
+"#
+
+priv const REAL: str = r#"/// A whole number computed by the database arrives as an integer even where a real belongs.
+priv fn sqlc_real(value: sql.Val) -> sql.Val {
+    match value { .Int(i) => .Real(i.to_f64()), _ => value.clone() }
+}
+"#
+
+priv const SLICE: str = r#"/// Puts a parameter into `text` for each of `items`, at every `mark`. With no items
+/// the list is empty, so `in` finds nothing and `not in` finds everything.
+priv fn sqlc_slice<T: sql.ToVal>(mut text: str, mark: str, items: std.Vec<T>, mut values: std.Vec<sql.Val>) fails { sql.Error } {
+    let marks = ""
+    for item in items {
+        values.push(sql.ToVal.to_val(item)?)
+        marks.push(if marks == "" { "?${values.len()}" } else { ", ?${values.len()}" })
+    }
+    text = text.replace(mark, marks)
 }
 "#

@@ -4,6 +4,7 @@ namespace sqlc_gen_blood
 
 @derive(Eq, Show)
 pub struct Plan {
+    pub engine: Engine,
     pub output: str,
     pub sqlc_version: str,
     pub enums: Vec<EnumType>,
@@ -30,7 +31,17 @@ pub enum Cell {
 }
 
 @derive(Eq, Show)
-pub struct Field { pub name: str, pub doc: str, pub scalar: Scalar, pub optional: bool, pub list: bool }
+pub struct Field { pub name: str, pub doc: str, pub scalar: Scalar, pub optional: bool, pub list: List }
+
+@derive(Eq, Show)
+pub enum List {
+    No,
+    /// One value to the database: a PostgreSQL array.
+    Array,
+    /// `sqlc.slice`: as many parameters as there are items, known only when the query runs. `mark` holds its place in the
+    /// text.
+    Slice { mark: str },
+}
 
 @derive(Eq, Show)
 pub struct Query {
@@ -40,6 +51,8 @@ pub struct Query {
     pub text: str,
     pub writes: bool,
     pub params: Vec<Field>,
+    /// The highest number a parameter that is not a `sqlc.slice` has in `text`.
+    pub plain: u64,
     pub returned: Returned,
 }
 
@@ -63,15 +76,16 @@ pub fn Query.function(q: Query) -> str { value_name(q.name) }
 /// The struct a query with several parameters takes.
 pub fn Query.params_type(q: Query) -> str { "${type_name(q.name)}Params" }
 
-pub fn Plan.of(request: plugin.GenerateRequest, options: Options) -> Plan fails { Refusal } {
+pub fn Plan.of(request: plugin.GenerateRequest, engine: Engine, options: Options) -> Plan fails { Refusal } {
     let .Some(catalog) = request.catalog else { fail Refusal { why: "sqlc sent no catalog" } }
-    let queries = [plan_query(q, catalog, options)? for q in request.queries]
+    let schema = Schema { engine, catalog: catalog.clone(), options: options.clone() }
+    let queries = [plan_query(q, schema)? for q in request.queries]
     let tables: Vec<Record> = []
     let enums: Vec<EnumType> = []
     for s in catalog.schemas {
         for t in s.tables {
             let name = catalog_type(catalog, s.name, table_name(t))
-            if queries.any({ q => query_uses(q, name) }) { tables.push(plan_table(t, name, catalog, options)?) }
+            if queries.any({ q => query_uses(q, name) }) { tables.push(plan_table(t, name, schema)?) }
         }
     }
     for s in catalog.schemas {
@@ -82,19 +96,31 @@ pub fn Plan.of(request: plugin.GenerateRequest, options: Options) -> Plan fails 
             }
         }
     }
-    let plan = Plan { output: options.output.clone(), sqlc_version: request.sqlc_version.clone(), enums, tables, queries }
+    let plan = Plan { engine, output: options.output.clone(), sqlc_version: request.sqlc_version.clone(), enums, tables, queries }
     refuse_clashes(plan)?
     plan
 }
 
-priv fn plan_query(q: plugin.Query, catalog: plugin.Catalog, options: Options) -> Query fails { Refusal } {
+/// What every query is planned against.
+priv struct Schema { priv engine: Engine, priv catalog: plugin.Catalog, priv options: Options }
+
+priv fn plan_query(q: plugin.Query, schema: Schema) -> Query fails { Refusal } {
     let place = "query ${q.name} (${q.filename})"
-    let params = plan_fields([column_of(p) for p in q.params], "arg", catalog, options, place)?
+    let params = plan_fields([column_of(p) for p in q.params], "arg", schema, place)?
+    let plain: u64 = 0
+    let slices: u64 = 0
+    for i in 0..params.len() {
+        if q.params[i].number.to_u64() != i + 1 { fail Refusal { why: "$place: sqlc numbered its parameters out of order" } }
+        if params[i].list is .Slice { .. } { slices += 1 } else { plain = i + 1 }
+    }
+    if slices > 0 && has_bare_mark(q.text, schema.engine) {
+        fail Refusal { why: "$place uses `?` beside `sqlc.slice`; name every parameter, as in `@name`" }
+    }
     let returned: Returned = match q.cmd {
         ":exec" => .Nothing,
         ":execrows" => .Count,
-        ":one" => plan_returned(q, false, catalog, options, place)?,
-        ":many" => plan_returned(q, true, catalog, options, place)?,
+        ":one" => plan_returned(q, false, schema, place)?,
+        ":many" => plan_returned(q, true, schema, place)?,
         _ => fail Refusal { why: "$place is `${q.cmd}`; supported are `:one`, `:many`, `:exec` and `:execrows`" },
     }
     Query {
@@ -102,18 +128,19 @@ priv fn plan_query(q: plugin.Query, catalog: plugin.Catalog, options: Options) -
         doc: std.text.join([c.trim() for c in q.comments], "\n"),
         source: q.filename.clone(),
         text: q.text.clone(),
-        writes: writes(q.text),
+        writes: writes(q.text, schema.engine),
+        plain,
         params,
         returned,
     }
 }
 
-priv fn plan_returned(q: plugin.Query, many: bool, catalog: plugin.Catalog, options: Options, place: str) -> Returned fails { Refusal } {
+priv fn plan_returned(q: plugin.Query, many: bool, schema: Schema, place: str) -> Returned fails { Refusal } {
     if q.columns.len() == 0 { fail Refusal { why: "$place is `${q.cmd}` but returns no columns; use `:exec`" } }
-    if whole_table(q.columns, catalog) is .Some(record) {
+    if whole_table(q.columns, schema.catalog) is .Some(record) {
         return .Row { record, width: q.columns.len(), own: .None, many }
     }
-    let cells = plan_cells(q.columns, catalog, options, place)?
+    let cells = plan_cells(q.columns, schema, place)?
     if cells.len() == 1 && cells[0] is .Value(field) {
         return .Value { field: field.clone(), many }
     }
@@ -121,44 +148,45 @@ priv fn plan_returned(q: plugin.Query, many: bool, catalog: plugin.Catalog, opti
     .Row { record: own.name.clone(), width: own.width(), own: .Some(own), many }
 }
 
-priv fn plan_cells(columns: Vec<plugin.Column>, catalog: plugin.Catalog, options: Options, place: str) -> Vec<Cell> fails { Refusal } {
+priv fn plan_cells(columns: Vec<plugin.Column>, schema: Schema, place: str) -> Vec<Cell> fails { Refusal } {
     let fields = field_names(columns, "column")
     let out: Vec<Cell> = []
     for i in 0..columns.len() {
         out.push(match columns[i].embed_table {
             .Some(id) => {
-                let .Some(found) = find_table(catalog, id) else { fail Refusal { why: "$place embeds `${id.name}`, which is not a table" } }
+                let .Some(found) = find_table(schema.catalog, id) else { fail Refusal { why: "$place embeds `${id.name}`, which is not a table" } }
                 Cell.Nested { name: fields[i].clone(), record: found.record, width: found.table.columns.len() }
             }
-            .None => .Value(plan_field(columns[i], fields[i], catalog, options, place)?),
+            .None => .Value(plan_field(columns[i], fields[i], schema, place)?),
         })
     }
     out
 }
 
-priv fn plan_fields(columns: Vec<plugin.Column>, unnamed: str, catalog: plugin.Catalog, options: Options, place: str) -> Vec<Field> fails { Refusal } {
+priv fn plan_fields(columns: Vec<plugin.Column>, unnamed: str, schema: Schema, place: str) -> Vec<Field> fails { Refusal } {
     let names = field_names(columns, unnamed)
-    [plan_field(columns[i], names[i], catalog, options, place)? for i in 0..columns.len()]
+    [plan_field(columns[i], names[i], schema, place)? for i in 0..columns.len()]
 }
 
-priv fn plan_field(c: plugin.Column, name: str, catalog: plugin.Catalog, options: Options, place: str) -> Field fails { Refusal } {
+priv fn plan_field(c: plugin.Column, name: str, schema: Schema, place: str) -> Field fails { Refusal } {
     if c.array_dims > 1 { fail Refusal { why: "$place: `$name` has ${c.array_dims} array dimensions; only one is supported" } }
-    if c.is_sqlc_slice { fail Refusal { why: "$place: `sqlc.slice` is not for PostgreSQL; write `= any(@$name::type[])`" } }
-    let scalar = plan_scalar(c, name, catalog, options, place)?
-    Field { name: name.clone(), doc: c.comment.trim(), scalar, optional: !c.not_null, list: c.is_array }
+    if c.is_sqlc_slice && schema.engine is .Postgres { fail Refusal { why: "$place: PostgreSQL has no `sqlc.slice`; write `= any(@$name::type[])`" } }
+    let scalar = plan_scalar(c, name, schema, place)?
+    let list: List = if c.is_sqlc_slice { .Slice { mark: slice_mark(c.name) } } else if c.is_array { .Array } else { .No }
+    Field { name: name.clone(), doc: c.comment.trim(), scalar, optional: !c.not_null && !c.is_sqlc_slice, list }
 }
 
-priv fn plan_scalar(c: plugin.Column, name: str, catalog: plugin.Catalog, options: Options, place: str) -> Scalar fails { Refusal } {
+priv fn plan_scalar(c: plugin.Column, name: str, schema: Schema, place: str) -> Scalar fails { Refusal } {
     let db_type = split_type(c.r#type ?? plugin.Identifier {})
     let table = match c.table { .Some(t) => t.name.clone(), .None => "" }
     let column = if c.original_name == "" { c.name.clone() } else { c.original_name.clone() }
-    let known = postgres_scalar(db_type.name)
+    let known = schema.engine.scalar(db_type.name)
     // An array column's override still needs to know how PostgreSQL writes the elements.
     let element: Element = match known { .Some(s) => s.element, .None => .Text }
-    for o in options.overrides {
+    for o in schema.options.overrides {
         if o.column != "" && o.column == "$table.$column" { return Scalar { name: escaped_path(o.blood_type), element } }
     }
-    for o in options.overrides {
+    for o in schema.options.overrides {
         if o.db_type != "" && (o.db_type == db_type.name || o.db_type == "${db_type.schema}.${db_type.name}") {
             return Scalar { name: escaped_path(o.blood_type), element }
         }
@@ -166,7 +194,10 @@ priv fn plan_scalar(c: plugin.Column, name: str, catalog: plugin.Catalog, option
     if db_type.schema == "" || db_type.schema == "pg_catalog" {
         if known is .Some(s) { return s.clone() }
     }
-    if find_enum(catalog, db_type) is .Some(record) { return Scalar { name: escaped(record), element: .Text } }
+    if find_enum(schema.catalog, db_type) is .Some(record) { return Scalar { name: escaped(record), element: .Text } }
+    if db_type.name == "any" {
+        fail Refusal { why: "$place: sqlc can't tell the type of `$name`; write `cast(... as text)`, or add an override with `db_type: any`" }
+    }
     fail Refusal { why: "$place: `$name` has type `${db_type.name}`, which has no Blood type here; add an override with `db_type: ${db_type.name}`" }
 }
 
@@ -179,11 +210,11 @@ priv fn split_type(id: plugin.Identifier) -> plugin.Identifier {
     }
 }
 
-priv fn plan_table(t: plugin.Table, name: str, catalog: plugin.Catalog, options: Options) -> Record fails { Refusal } {
+priv fn plan_table(t: plugin.Table, name: str, schema: Schema) -> Record fails { Refusal } {
     Record {
         name: name.clone(),
         doc: t.comment.trim(),
-        cells: plan_cells([in_table(c, t) for c in t.columns], catalog, options, "table ${table_name(t)}")?,
+        cells: plan_cells([in_table(c, t) for c in t.columns], schema, "table ${table_name(t)}")?,
     }
 }
 
