@@ -7,3 +7,4 @@
 - `plugin/generated/` is `bproto`'s output for `plugin/proto/codegen.proto`, copied from sqlc 1.31.1.
 - `example-mysql/` is not in the workspace: its driver, and so its `sql`, come from a fork of Blood 0.0.19. Move it in once Blood releases a MySQL driver.
 - Verify with `bash scripts/build-and-test.sh`, and with `mutants` when `plugin/` changed.
+- A new limitation goes in the README's `## Limitations`, near the top, as one short bullet. Why: readers decide by it, so it mustn't be buried.
