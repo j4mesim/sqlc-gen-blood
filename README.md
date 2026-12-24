@@ -24,9 +24,9 @@ A misspelled column, or a value of the wrong type, now fails before the program 
 - **Written by AI**, almost all of it. No person has reviewed every line.
 - **New.** Not proven in production, and it will change.
 - **Blood is pre-alpha.** Its own docs say not to use its database drivers in production.
-- **Tested with one version of each:** Blood 0.0.19 and sqlc 1.31.1.
+- **Tested with one version of each:** Blood 0.0.21 and sqlc 1.31.1.
 - **MySQL is an experiment.** Blood has no released MySQL driver, so it needs [three open pull requests](#mysql).
-- **SQLite is Blood's own**, not the C library. It refuses [some SQL](https://github.com/anomalyco/blood/blob/v0.0.19/pkg/bsqlite/README.md) that sqlc accepts, such as `json_each`, and only when the query runs.
+- **SQLite is Blood's own**, not the C library. It refuses [some SQL](https://github.com/anomalyco/blood/blob/v0.0.21/pkg/bsqlite/README.md) that sqlc accepts, such as `json_each`, and only when the query runs.
 - **No types for** `uuid`, `json`, `numeric`, dates and times. They are `str` unless you override them.
 - **Refused:** `:copyfrom`, `:batch*`, `:execresult`, arrays of arrays, and types not listed below without an override.
 - **sqlc gets some nulls wrong.** It says `max(...)::integer` is never null, so over no rows it fails with `Decode`.
@@ -34,7 +34,7 @@ A misspelled column, or a value of the wrong type, now fails before the program 
 
 ## Use it
 
-Build the plugin with Blood 0.0.19:
+Build the plugin with Blood 0.0.21:
 
 ```sh
 blood build sqlc_gen_blood.main --release -o target/sqlc-gen-blood
@@ -119,7 +119,7 @@ The generated files need only Blood's `sql` package. Call them wherever a `sql.D
 
 ## MySQL
 
-Blood 0.0.19 has no MySQL driver. Upstream is writing one, in [#884](https://github.com/anomalyco/blood/pull/884), [#1025](https://github.com/anomalyco/blood/pull/1025) and [#1232](https://github.com/anomalyco/blood/pull/1232). Until it is released, [`example-mysql/package.blood`](example-mysql/package.blood) shows how to use those pull requests on top of 0.0.19.
+Blood 0.0.21 has no MySQL driver. Upstream is writing one, in [#884](https://github.com/anomalyco/blood/pull/884), [#1025](https://github.com/anomalyco/blood/pull/1025) and [#1232](https://github.com/anomalyco/blood/pull/1232). Until it is released, [`example-mysql/package.blood`](example-mysql/package.blood) shows how to use those pull requests on top of 0.0.21.
 
 - MySQL's default password check needs TLS 1.3 with this driver. Without TLS, the user needs `mysql_native_password`.
 - Set the connection's `collation` to your tables', which is 255 for MySQL 8's default. Otherwise MySQL refuses to compare `cast(? as char)` with a column.

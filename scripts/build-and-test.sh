@@ -67,7 +67,7 @@ each_example() {
 	for example in example example-sqlite example-mysql; do (cd "$folder/$example" && "$@") || return; done
 }
 
-# A debug build of the tests doesn't link against Blood 0.0.19's precompiled std outside Blood's own repo.
+# A debug build runs the tests side by side, and they share one database.
 run_tests() (
 	cd "$1"
 	blood check && blood test --release && cd example-mysql && blood pkg fetch && blood check && blood test --release
