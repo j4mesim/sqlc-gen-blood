@@ -4,8 +4,8 @@ Lock {
       name: "mysql"
       url: "https://github.com/j4mesim/blood"
       version: "0.1.0"
-      commit: "7200ef18553ceddd4008bcb96303f8d58097dce2"
-      hash: "blake3:f3c94b7268c36bf84f69be8dd89320dc1d745f8c1405b9f8958c5221f79717ab"
+      commit: "21d7e4498015ff2540f0732756ad9999f202d6ac"
+      hash: "blake3:21b5844d55cffa6ced0523ece96668e1c97ae042298518b9433bff61f4992e55"
       path: "pkg/mysql"
       deps: ["tls", "tls.io"]
       test_only: true
@@ -15,7 +15,7 @@ Lock {
       name: "pool"
       url: "https://github.com/j4mesim/blood"
       version: "0.1.0"
-      commit: "7200ef18553ceddd4008bcb96303f8d58097dce2"
+      commit: "21d7e4498015ff2540f0732756ad9999f202d6ac"
       hash: "blake3:8bf96649a7c0dd84efb280bc3f5b8a3cfc7f1a64b8c5008d9975e89c57204ed7"
       path: "pkg/pool"
       test_only: true
@@ -24,8 +24,8 @@ Lock {
       name: "sql"
       url: "https://github.com/j4mesim/blood"
       version: "0.1.0"
-      commit: "7200ef18553ceddd4008bcb96303f8d58097dce2"
-      hash: "blake3:6d2ef96c2b35dac3d0165d7b67f5a9a51d5b55bcfa3b8fcda2497fe2dd3d8c3b"
+      commit: "21d7e4498015ff2540f0732756ad9999f202d6ac"
+      hash: "blake3:a9fa9e13da57c215826337ef6240afb095e05a616d049089b4f262dce2f7bcc2"
       path: "pkg/sql"
       caps: [.Clock]
     }
@@ -33,7 +33,7 @@ Lock {
       name: "sql.mysql"
       url: "https://github.com/j4mesim/blood"
       version: "0.1.0"
-      commit: "7200ef18553ceddd4008bcb96303f8d58097dce2"
+      commit: "21d7e4498015ff2540f0732756ad9999f202d6ac"
       hash: "blake3:9ba6962b800daa8b33c1f5e59a39689e80616e3a249d47ec6b513bac49939b57"
       path: "pkg/sql/mysql"
       deps: ["mysql", "pool", "sql", "tls"]
@@ -44,8 +44,8 @@ Lock {
       name: "tls"
       url: "https://github.com/j4mesim/blood"
       version: "0.1.0"
-      commit: "7200ef18553ceddd4008bcb96303f8d58097dce2"
-      hash: "blake3:f06aba0b3034235ea78c944cfdff9bde10d9b826d486ea9fab8526b195b26ad3"
+      commit: "21d7e4498015ff2540f0732756ad9999f202d6ac"
+      hash: "blake3:12c50ad9d1261ebc4885e29dbe527d06834a53ca903b84920c37878ddfd6dd18"
       path: "pkg/tls"
       test_only: true
       caps: [.Fs]
@@ -54,8 +54,8 @@ Lock {
       name: "tls.io"
       url: "https://github.com/j4mesim/blood"
       version: "0.1.0"
-      commit: "7200ef18553ceddd4008bcb96303f8d58097dce2"
-      hash: "blake3:388f5e9fff997bec8a75a5bb8b56e900a03917fae84067d6526769357aa29368"
+      commit: "21d7e4498015ff2540f0732756ad9999f202d6ac"
+      hash: "blake3:52055fb572a5348c14c58b588541f6b779dd2324ebf123060bd4049b35784eb4"
       path: "pkg/tls/io"
       deps: ["tls"]
       test_only: true
