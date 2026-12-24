@@ -1,5 +1,7 @@
 # sqlc-gen-blood
 
+[![release](https://img.shields.io/github/v/release/j4mesim/sqlc-gen-blood.svg)](https://github.com/j4mesim/sqlc-gen-blood/releases)
+[![license](https://img.shields.io/github/license/j4mesim/sqlc-gen-blood.svg)](LICENSE)
 [![CI](https://github.com/j4mesim/sqlc-gen-blood/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/j4mesim/sqlc-gen-blood/actions/workflows/ci.yml?query=branch%3Amain)
 
 Write SQL, get typed [Blood](https://github.com/anomalyco/blood) functions. This is a plugin for [sqlc](https://sqlc.dev): sqlc checks your queries against your schema, and the plugin writes the Blood that runs them.
