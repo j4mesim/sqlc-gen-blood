@@ -26,7 +26,7 @@ A misspelled column, or a value of the wrong type, now fails before the program 
 - **Blood is pre-alpha.** Its own docs say not to use its database drivers in production.
 - **Tested with one version of each:** Blood 0.0.21 and sqlc 1.31.1.
 - **MySQL is an experiment.** Blood has no released MySQL driver, so it needs [three open pull requests](#mysql).
-- **SQLite is Blood's own**, not the C library. It refuses [some SQL](https://github.com/anomalyco/blood/blob/v0.0.21/pkg/bsqlite/README.md) that sqlc accepts, such as `json_each`, and only when the query runs.
+- **SQLite is Blood's own**, not the C library. It refuses [some SQL](https://github.com/anomalyco/blood/blob/v0.0.21/pkg/bsqlite/README.md) that sqlc accepts, such as `with recursive`, and only when the query runs.
 - **No types for** `uuid`, `json`, `numeric`, dates and times. They are `str` unless you override them.
 - **Refused:** `:copyfrom`, `:batch*`, `:execresult`, arrays of arrays, and types not listed below without an override.
 - **sqlc gets some nulls wrong.** It says `max(...)::integer` is never null, so over no rows it fails with `Decode`.

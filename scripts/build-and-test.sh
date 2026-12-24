@@ -67,7 +67,7 @@ each_example() {
 	for example in example example-sqlite example-mysql; do (cd "$folder/$example" && "$@") || return; done
 }
 
-# A debug build runs the tests side by side, and they share one database.
+# In a release build, because a debug build runs the tests at the same time and they share one database.
 run_tests() (
 	cd "$1"
 	blood check && blood test --release && cd example-mysql && blood pkg fetch && blood check && blood test --release
