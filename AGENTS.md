@@ -5,6 +5,6 @@
 - A new feature gets a query in the example of each database it works on, and a test that runs it. Why: text that looks right can still fail to compile, or come back wrong.
 - A new check gets a line in `scripts/mutants.txt` that removes it. Why: a check no test notices can be lost silently.
 - `plugin/generated/` is `bproto`'s output for `plugin/proto/codegen.proto`, copied from sqlc 1.31.1.
-- `example-mysql/` is not in the workspace: its driver, and so its `sql`, come from a fork of Blood 0.0.21. Move it in once Blood releases a MySQL driver.
+- `example-mysql/` is not in the workspace: its driver, and so its `sql`, come from a fork of Blood 0.0.22. Move it in once Blood releases a MySQL driver.
 - Verify with `bash scripts/build-and-test.sh`, and with `mutants` when `plugin/` changed.
 - A new limitation goes in the README's `## Limitations`, near the top, as one short bullet. Why: readers decide by it, so it mustn't be buried.
