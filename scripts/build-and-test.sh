@@ -67,10 +67,10 @@ each_example() {
 	for example in example example-sqlite example-mysql; do (cd "$folder/$example" && "$@") || return; done
 }
 
-# In a release build, because a debug build runs the tests at the same time and they share one database.
+# With one worker, because more run the tests at the same time and they share one database.
 run_tests() (
 	cd "$1"
-	blood check && blood test --release && cd example-mysql && blood pkg fetch && blood check && blood test --release
+	blood check && BLOOD_JOBS=1 blood test --release && cd example-mysql && blood pkg fetch && blood check && BLOOD_JOBS=1 blood test --release
 )
 
 case ${1:-all} in
