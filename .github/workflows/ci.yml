@@ -26,14 +26,33 @@ jobs:
       - run: bash scripts/setup.sh
       - run: bash scripts/build-and-test.sh
   mutants:
-    name: deliberate bugs
+    name: deliberate bugs ${{ matrix.part }}
     # Slow, and the pull request has already run it.
     if: github.event_name != 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/4, 2/4, 3/4, 4/4]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - run: bash scripts/setup.sh
       - run: bash scripts/build-and-test.sh mutants
+        env:
+          PART: ${{ matrix.part }}
+  # The one check that main requires, however many parts there are. It runs even when a part fails: GitHub counts a
+  # skipped check as passed.
+  mutants-passed:
+    name: deliberate bugs
+    needs: mutants
+    if: always() && github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: '[[ $RESULT == success ]]'
+        shell: bash
+        env:
+          RESULT: ${{ needs.mutants.result }}

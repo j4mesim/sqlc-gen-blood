@@ -5,6 +5,7 @@
 #   bash scripts/build-and-test.sh                  the checks
 #   bash scripts/build-and-test.sh mutants [TEXT]   the same tests against each deliberate bug in scripts/mutants.txt,
 #                                                    or only those described with TEXT
+#   PART=2/4 bash scripts/build-and-test.sh mutants  only every fourth bug, from the second, to share them between machines
 #
 # PostgreSQL and MySQL are throwaway containers. DATABASE_URL names a PostgreSQL to use instead, and MYSQL_URL a MySQL
 # that already has example-mysql/schema.sql. Their tables are emptied.
@@ -82,11 +83,19 @@ all)
 	run_tests "$root"
 	;;
 mutants)
+	part=${PART:-1/1}
+	if [[ ! $part =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+		echo "PART is like 2/4, not $part" >&2
+		exit 2
+	fi
+	part_number=${BASH_REMATCH[1]}
+	parts=${BASH_REMATCH[2]}
 	start_postgres
 	start_mysql
 	copy=$(mktemp -d)
 	missed=0
 	total=0
+	matched=0
 	# One copy of the working tree, without what git ignores. It is reused, so each bug only recompiles what it touches.
 	# Copying it again undoes a bug and what the bug generated.
 	reset_copy() { git -C "$root" ls-files -z --cached --others --exclude-standard | (cd "$root" && xargs -0 cp --parents -t "$copy"); }
@@ -99,6 +108,8 @@ mutants)
 	fi
 	while IFS=$'\t' read -r file from to why; do
 		[[ -z $file || $file == \#* || $why != *"${2:-}"* ]] && continue
+		matched=$((matched + 1))
+		(((matched - part_number) % parts == 0)) || continue
 		total=$((total + 1))
 		target=$copy/$file
 		text=$(<"$root/$file")
